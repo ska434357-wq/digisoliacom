@@ -1,0 +1,1260 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { User } from 'firebase/auth';
+import { OperationType, db, handleFirestoreError } from '../lib/firebase';
+import {
+  AuditLog,
+  Customer,
+  PaymentMethod,
+  Plan,
+  Product,
+  Register,
+  Sale,
+  SaleLineItem,
+  StockMovement,
+  SubscriptionPayment,
+  SubscriptionPaymentMethod,
+  Supplier,
+  SupportTicket,
+  Tenant,
+  TenantInvite,
+  TenantMember,
+  TenantRole,
+  UserProfile,
+  sanitizeId,
+  sanitizeSlug,
+} from '../types/digisolia';
+
+export async function ensureUserProfile(user: User): Promise<UserProfile> {
+  const path = `users/${user.uid}`;
+  const ref = doc(db, 'users', user.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      return snap.data() as UserProfile;
+    }
+    const profile: Omit<UserProfile, 'createdAt' | 'updatedAt'> & {
+      createdAt: ReturnType<typeof serverTimestamp>;
+      updatedAt: ReturnType<typeof serverTimestamp>;
+    } = {
+      uid: user.uid,
+      name: (user.displayName || user.email?.split('@')[0] || 'Utilisateur').slice(0, 120),
+      email: (user.email || '').slice(0, 180),
+      activeTenantId: '',
+      preferredSubdomain: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, profile);
+    return {
+      uid: profile.uid,
+      name: profile.name,
+      email: profile.email,
+      activeTenantId: '',
+      preferredSubdomain: '',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateUserActiveTenant(
+  uid: string,
+  activeTenantId: string,
+  preferredSubdomain: string
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      activeTenantId: activeTenantId.slice(0, 128),
+      preferredSubdomain: preferredSubdomain.slice(0, 64),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function ensureDefaultPlansIfEmpty(): Promise<void> {
+  const path = 'plans';
+  try {
+    const snap = await getDocs(collection(db, path));
+    if (!snap.empty) return;
+
+    const defaults: Array<
+      Omit<Plan, 'createdAt' | 'updatedAt'> & {
+        createdAt: ReturnType<typeof serverTimestamp>;
+        updatedAt: ReturnType<typeof serverTimestamp>;
+      }
+    > = [
+      {
+        planId: 'plan_starter',
+        name: 'Starter Boutique',
+        targetAudience: 'Pour boutiques et supérettes indépendantes',
+        priceXof: 15000,
+        billingCycle: 'monthly',
+        maxRegisters: 2,
+        maxUsers: 5,
+        maxProducts: 500,
+        features: [
+          '1 à 2 caisses actives',
+          'Mode hors-ligne IndexedDB',
+          'Paiements Orange Money & Moov Money',
+          'Sous-domaine dédié .digisolia.com',
+        ],
+        active: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      {
+        planId: 'plan_pro',
+        name: 'Pro Multi-Caisses',
+        targetAudience: 'Pour commerces structurés et pharmacies',
+        priceXof: 35000,
+        billingCycle: 'monthly',
+        maxRegisters: 6,
+        maxUsers: 25,
+        maxProducts: 5000,
+        features: [
+          'Jusqu’à 6 caisses simultanées',
+          'Contrôle RBAC complet (5 rôles)',
+          'Mouvements de stock & fournisseurs',
+          'Rapports journaliers & exports CSV',
+        ],
+        active: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      {
+        planId: 'plan_enterprise',
+        name: 'Réseau Entreprise',
+        targetAudience: 'Pour chaînes de distribution et grossistes',
+        priceXof: 75000,
+        billingCycle: 'monthly',
+        maxRegisters: 25,
+        maxUsers: 100,
+        maxProducts: 25000,
+        features: [
+          'Caisses & agences étendues',
+          'Journaux d’audit de sécurité',
+          'Support prioritaire & assistance auditée',
+          'Accompagnement déploiement Burkina Faso',
+        ],
+        active: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+    ];
+
+    const batch = writeBatch(db);
+    for (const p of defaults) {
+      batch.set(doc(db, 'plans', p.planId), p);
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribePlans(onData: (plans: Plan[]) => void): () => void {
+  const path = 'plans';
+  const q = query(collection(db, path), orderBy('priceXof', 'asc'));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as Plan));
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function savePlan(
+  planInput: Omit<Plan, 'createdAt' | 'updatedAt'>,
+  isEdit: boolean
+): Promise<void> {
+  const path = `plans/${planInput.planId}`;
+  try {
+    if (isEdit) {
+      await updateDoc(doc(db, 'plans', planInput.planId), {
+        name: planInput.name.slice(0, 80),
+        targetAudience: planInput.targetAudience.slice(0, 120),
+        priceXof: planInput.priceXof,
+        billingCycle: planInput.billingCycle,
+        maxRegisters: planInput.maxRegisters,
+        maxUsers: planInput.maxUsers,
+        maxProducts: planInput.maxProducts,
+        features: planInput.features.slice(0, 12),
+        active: planInput.active,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'plans', planInput.planId), {
+        ...planInput,
+        name: planInput.name.slice(0, 80),
+        targetAudience: planInput.targetAudience.slice(0, 120),
+        features: planInput.features.slice(0, 12),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeUserMemberships(
+  uid: string,
+  onData: (memberships: TenantMember[]) => void
+): () => void {
+  const path = `users/${uid}/memberships`;
+  return onSnapshot(
+    collection(db, path),
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as TenantMember));
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribePendingInvitesForEmail(
+  email: string,
+  onData: (invites: TenantInvite[]) => void
+): () => void {
+  const path = 'invites';
+  const normalized = email.trim().toLowerCase();
+  const q = query(collection(db, path), where('email', '==', normalized));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as TenantInvite)
+        .filter((inv) => inv.status === 'pending');
+      onData(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribeAuthoritativeMember(
+  tenantId: string,
+  uid: string,
+  onData: (member: TenantMember | null) => void
+): () => void {
+  const path = `tenants/${tenantId}/members/${uid}`;
+  return onSnapshot(
+    doc(db, `tenants/${tenantId}/members`, uid),
+    (snap) => onData(snap.exists() ? (snap.data() as TenantMember) : null),
+    (error) => handleFirestoreError(error, OperationType.GET, path)
+  );
+}
+
+export function subscribeAllTenantsForPlatformAdmin(
+  onData: (tenants: Tenant[]) => void
+): () => void {
+  const path = 'tenants';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as Tenant));
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribeTenantById(
+  tenantId: string,
+  onData: (tenant: Tenant | null) => void
+): () => void {
+  const path = `tenants/${tenantId}`;
+  return onSnapshot(
+    doc(db, 'tenants', tenantId),
+    (snap) => {
+      onData(snap.exists() ? (snap.data() as Tenant) : null);
+    },
+    (error) => handleFirestoreError(error, OperationType.GET, path)
+  );
+}
+
+export interface CreateTenantInput {
+  name: string;
+  slug: string;
+  city: string;
+  phone: string;
+  address: string;
+  planId: string;
+  seedStarterCatalog?: boolean;
+  inviteAdminEmail?: string;
+  inviteAdminName?: string;
+}
+
+export async function createTenantWorkspace(
+  user: User,
+  input: CreateTenantInput
+): Promise<Tenant> {
+  const cleanSlug = sanitizeSlug(input.slug || input.name) || `commerce-${Date.now().toString(36)}`;
+  const tenantId = sanitizeId('com', cleanSlug);
+  const path = `tenants/${tenantId}`;
+  const endAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  const batch = writeBatch(db);
+  const tenantDoc = {
+    tenantId,
+    name: input.name.trim().slice(0, 120),
+    slug: cleanSlug,
+    ownerUid: user.uid,
+    ownerEmail: (user.email || '').slice(0, 180),
+    status: 'active' as const,
+    planId: input.planId || 'plan_starter',
+    subscriptionStatus: 'active' as const,
+    subscriptionEndAt: endAt,
+    country: 'BF',
+    currency: 'XOF',
+    timezone: 'Africa/Ouagadougou',
+    phone: input.phone.trim().slice(0, 32),
+    city: input.city.trim().slice(0, 80) || 'Ouagadougou',
+    address: input.address.trim().slice(0, 200),
+    syncEnabled: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  batch.set(doc(db, 'tenants', tenantId), tenantDoc);
+
+  const memberDoc = {
+    uid: user.uid,
+    tenantId,
+    tenantOwnerUid: user.uid,
+    email: (user.email || '').slice(0, 180),
+    name: (user.displayName || user.email?.split('@')[0] || 'Administrateur').slice(0, 120),
+    role: 'admin' as TenantRole,
+    status: 'active' as const,
+    assignedRegisterId: 'reg_main',
+    inviteId: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  batch.set(doc(db, `tenants/${tenantId}/members`, user.uid), memberDoc);
+  batch.set(doc(db, `users/${user.uid}/memberships`, tenantId), memberDoc);
+
+  const registerDoc = {
+    registerId: 'reg_main',
+    tenantId,
+    name: 'Caisse Principale 01',
+    code: 'CAISSE-01',
+    branchName: 'Boutique Principale',
+    status: 'open' as const,
+    openingFloatXof: 25000,
+    currentBalanceXof: 25000,
+    activeCashierUid: user.uid,
+    lastSyncAt: new Date().toISOString().slice(0, 32),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  batch.set(doc(db, `tenants/${tenantId}/registers`, 'reg_main'), registerDoc);
+
+  if (input.inviteAdminEmail && input.inviteAdminEmail.trim()) {
+    const invId = sanitizeId('inv', 'admin');
+    batch.set(doc(db, 'invites', invId), {
+      inviteId: invId,
+      tenantId,
+      tenantName: tenantDoc.name,
+      tenantSlug: tenantDoc.slug,
+      tenantOwnerUid: user.uid,
+      email: input.inviteAdminEmail.trim().toLowerCase().slice(0, 180),
+      name: (input.inviteAdminName || input.inviteAdminEmail.split('@')[0]).trim().slice(0, 120),
+      role: 'admin' as TenantRole,
+      assignedRegisterId: 'reg_main',
+      status: 'pending',
+      invitedByUid: user.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  const logId = sanitizeId('log', 'create');
+  batch.set(doc(db, `tenants/${tenantId}/audit_logs`, logId), {
+    logId,
+    tenantId,
+    actorUid: user.uid,
+    actorEmail: (user.email || 'system').slice(0, 180),
+    actorRole: 'admin',
+    action: 'TENANT_CREATED',
+    targetType: 'tenant',
+    targetId: tenantId,
+    details: `Création de l'espace ${tenantDoc.slug}.digisolia.com (${tenantDoc.city})`.slice(0, 300),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+
+    if (input.seedStarterCatalog) {
+      await seedInitialCatalogForTenant(tenantId, user);
+    }
+    return {
+      ...tenantDoc,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+async function seedInitialCatalogForTenant(tenantId: string, user: User): Promise<void> {
+  const starterProducts = [
+    {
+      productId: 'prod_riz25',
+      name: 'Riz Parfumé 25 kg',
+      sku: 'RIZ-025',
+      category: 'Alimentation',
+      unit: 'Sac',
+      purchasePriceXof: 12000,
+      sellingPriceXof: 14500,
+      stockQuantity: 45,
+      minStockAlert: 10,
+    },
+    {
+      productId: 'prod_huile5',
+      name: 'Huile Végétale 5 L',
+      sku: 'HUI-005',
+      category: 'Alimentation',
+      unit: 'Bidon',
+      purchasePriceXof: 4800,
+      sellingPriceXof: 5750,
+      stockQuantity: 32,
+      minStockAlert: 8,
+    },
+    {
+      productId: 'prod_sucre1',
+      name: 'Sucre Granulé SN-SOSUCO 1 kg',
+      sku: 'SUC-001',
+      category: 'Épicerie',
+      unit: 'Paquet',
+      purchasePriceXof: 650,
+      sellingPriceXof: 800,
+      stockQuantity: 110,
+      minStockAlert: 20,
+    },
+    {
+      productId: 'prod_lait400',
+      name: 'Lait Concentré 400 g',
+      sku: 'LAI-400',
+      category: 'Épicerie',
+      unit: 'Boîte',
+      purchasePriceXof: 550,
+      sellingPriceXof: 700,
+      stockQuantity: 64,
+      minStockAlert: 15,
+    },
+    {
+      productId: 'prod_savon',
+      name: 'Savon de Ménage CITEC',
+      sku: 'SAV-100',
+      category: 'Hygiène',
+      unit: 'Carton',
+      purchasePriceXof: 7500,
+      sellingPriceXof: 9000,
+      stockQuantity: 18,
+      minStockAlert: 5,
+    },
+    {
+      productId: 'prod_eau15',
+      name: 'Pack Eau Minérale 6×1,5 L',
+      sku: 'EAU-006',
+      category: 'Boissons',
+      unit: 'Pack',
+      purchasePriceXof: 1350,
+      sellingPriceXof: 1800,
+      stockQuantity: 50,
+      minStockAlert: 12,
+    },
+  ];
+
+  const batch = writeBatch(db);
+  for (const item of starterProducts) {
+    batch.set(doc(db, `tenants/${tenantId}/products`, item.productId), {
+      ...item,
+      tenantId,
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  batch.set(doc(db, `tenants/${tenantId}/customers`, 'cust_comptoir'), {
+    customerId: 'cust_comptoir',
+    tenantId,
+    name: 'Client Fidèle Ouaga',
+    phone: '+226 70 12 34 56',
+    email: '',
+    city: 'Ouagadougou',
+    creditBalanceXof: 0,
+    totalSpentXof: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(db, `tenants/${tenantId}/suppliers`, 'sup_central'), {
+    supplierId: 'sup_central',
+    tenantId,
+    name: 'Centrale Distribution Faso',
+    phone: '+226 25 30 45 10',
+    email: 'appro@centralefaso.bf',
+    category: 'Grossiste Alimentaire',
+    city: 'Ouagadougou',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  const movId = sanitizeId('mov', 'seed');
+  batch.set(doc(db, `tenants/${tenantId}/stock_movements`, movId), {
+    movementId: movId,
+    tenantId,
+    productId: 'prod_riz25',
+    productName: 'Riz Parfumé 25 kg',
+    type: 'in',
+    quantityDelta: 45,
+    previousStock: 0,
+    newStock: 45,
+    reason: 'Dotation initiale catalogue boutique',
+    actorUid: user.uid,
+    actorName: (user.displayName || 'Admin').slice(0, 120),
+    createdAt: serverTimestamp(),
+  });
+
+  await batch.commit();
+}
+
+export async function claimTenantInvite(user: User, invite: TenantInvite): Promise<void> {
+  const path = `invites/${invite.inviteId}`;
+  try {
+    const batch = writeBatch(db);
+    const memberData = {
+      uid: user.uid,
+      tenantId: invite.tenantId,
+      tenantOwnerUid: invite.tenantOwnerUid,
+      email: (user.email || invite.email).slice(0, 180),
+      name: (user.displayName || invite.name).slice(0, 120),
+      role: invite.role,
+      status: 'active' as const,
+      assignedRegisterId: invite.assignedRegisterId || 'reg_main',
+      inviteId: invite.inviteId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    batch.update(doc(db, 'invites', invite.inviteId), {
+      status: 'claimed',
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, `tenants/${invite.tenantId}/members`, user.uid), memberData);
+    batch.set(doc(db, `users/${user.uid}/memberships`, invite.tenantId), memberData);
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateTenantStatusAndSubscription(
+  tenantId: string,
+  updates: Partial<Pick<Tenant, 'status' | 'planId' | 'subscriptionStatus' | 'subscriptionEndAt'>>
+): Promise<void> {
+  const path = `tenants/${tenantId}`;
+  try {
+    await updateDoc(doc(db, 'tenants', tenantId), {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateTenantSettings(
+  tenantId: string,
+  updates: Pick<Tenant, 'name' | 'phone' | 'city' | 'address' | 'syncEnabled'>
+): Promise<void> {
+  const path = `tenants/${tenantId}`;
+  try {
+    await updateDoc(doc(db, 'tenants', tenantId), {
+      name: updates.name.trim().slice(0, 120),
+      phone: updates.phone.trim().slice(0, 32),
+      city: updates.city.trim().slice(0, 80),
+      address: updates.address.trim().slice(0, 200),
+      syncEnabled: updates.syncEnabled,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function recordSubscriptionPayment(
+  user: User,
+  tenant: Tenant,
+  planId: string,
+  amountXof: number,
+  method: SubscriptionPaymentMethod,
+  reference: string,
+  newEndAt: string
+): Promise<void> {
+  const txId = sanitizeId('pay', tenant.slug);
+  const path = `payment_transactions/${txId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'payment_transactions', txId), {
+      txId,
+      tenantId: tenant.tenantId,
+      tenantName: tenant.name.slice(0, 120),
+      planId,
+      amountXof,
+      method,
+      reference: reference.trim().slice(0, 80) || txId.toUpperCase(),
+      status: 'paid',
+      createdByUid: user.uid,
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'tenants', tenant.tenantId), {
+      planId,
+      status: 'active',
+      subscriptionStatus: 'active',
+      subscriptionEndAt: newEndAt,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeSubscriptionPayments(
+  onData: (payments: SubscriptionPayment[]) => void
+): () => void {
+  const path = 'payment_transactions';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as SubscriptionPayment));
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribeSupportTickets(
+  isPlatformAdmin: boolean,
+  uid: string,
+  onData: (tickets: SupportTicket[]) => void
+): () => void {
+  const path = 'support_tickets';
+  const q = isPlatformAdmin
+    ? query(collection(db, path), orderBy('createdAt', 'desc'))
+    : query(collection(db, path), where('requesterUid', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as SupportTicket);
+      onData(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function createSupportTicket(
+  user: User,
+  tenant: Tenant,
+  subject: string,
+  description: string,
+  priority: 'low' | 'medium' | 'high',
+  supportAccessGranted: boolean
+): Promise<void> {
+  const ticketId = sanitizeId('tkt', tenant.slug);
+  const path = `support_tickets/${ticketId}`;
+  try {
+    await setDoc(doc(db, 'support_tickets', ticketId), {
+      ticketId,
+      tenantId: tenant.tenantId,
+      tenantName: tenant.name.slice(0, 120),
+      requesterUid: user.uid,
+      requesterEmail: (user.email || '').slice(0, 180),
+      subject: subject.trim().slice(0, 140),
+      description: description.trim().slice(0, 1000),
+      priority,
+      status: 'open',
+      supportAccessGranted,
+      assignedAdminNote: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateSupportTicketByAdmin(
+  ticketId: string,
+  status: 'open' | 'in_progress' | 'resolved',
+  assignedAdminNote: string
+): Promise<void> {
+  const path = `support_tickets/${ticketId}`;
+  try {
+    await updateDoc(doc(db, 'support_tickets', ticketId), {
+      status,
+      assignedAdminNote: assignedAdminNote.trim().slice(0, 500),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleTicketSupportAccess(
+  ticketId: string,
+  supportAccessGranted: boolean
+): Promise<void> {
+  const path = `support_tickets/${ticketId}`;
+  try {
+    await updateDoc(doc(db, 'support_tickets', ticketId), {
+      supportAccessGranted,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ------------------------------------------------------------------
+// Tenant Subcollection Subscriptions
+// ------------------------------------------------------------------
+export function subscribeTenantProducts(
+  tenantId: string,
+  onData: (products: Product[]) => void
+): () => void {
+  const path = `tenants/${tenantId}/products`;
+  return onSnapshot(
+    query(collection(db, path), orderBy('name', 'asc')),
+    (snap) => onData(snap.docs.map((d) => d.data() as Product)),
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribeTenantSales(
+  tenantId: string,
+  onData: (sales: Sale[]) => void
+): () => void {
+  const path = `tenants/${tenantId}/sales`;
+  return onSnapshot(
+    query(collection(db, path), orderBy('createdAt', 'desc')),
+    (snap) => onData(snap.docs.map((d) => d.data() as Sale)),
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribeTenantRegisters(
+  tenantId: string,
+  onData: (registers: Register[]) => void
+): () => void {
+  const path = `tenants/${tenantId}/registers`;
+  return onSnapshot(
+    collection(db, path),
+    (snap) => onData(snap.docs.map((d) => d.data() as Register)),
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribeTenantCustomers(
+  tenantId: string,
+  onData: (customers: Customer[]) => void
+): () => void {
+  const path = `tenants/${tenantId}/customers`;
+  return onSnapshot(
+    query(collection(db, path), orderBy('name', 'asc')),
+    (snap) => onData(snap.docs.map((d) => d.data() as Customer)),
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribeTenantSuppliers(
+  tenantId: string,
+  onData: (suppliers: Supplier[]) => void
+): () => void {
+  const path = `tenants/${tenantId}/suppliers`;
+  return onSnapshot(
+    query(collection(db, path), orderBy('name', 'asc')),
+    (snap) => onData(snap.docs.map((d) => d.data() as Supplier)),
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribeTenantStockMovements(
+  tenantId: string,
+  onData: (movements: StockMovement[]) => void
+): () => void {
+  const path = `tenants/${tenantId}/stock_movements`;
+  return onSnapshot(
+    query(collection(db, path), orderBy('createdAt', 'desc')),
+    (snap) => onData(snap.docs.map((d) => d.data() as StockMovement)),
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribeTenantMembers(
+  tenantId: string,
+  onData: (members: TenantMember[]) => void
+): () => void {
+  const path = `tenants/${tenantId}/members`;
+  return onSnapshot(
+    collection(db, path),
+    (snap) => onData(snap.docs.map((d) => d.data() as TenantMember)),
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribeTenantInvites(
+  tenantId: string,
+  uid: string,
+  onData: (invites: TenantInvite[]) => void
+): () => void {
+  const path = 'invites';
+  const q = query(collection(db, path), where('invitedByUid', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as TenantInvite)
+        .filter((inv) => inv.tenantId === tenantId);
+      onData(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribeTenantAuditLogs(
+  tenantId: string,
+  onData: (logs: AuditLog[]) => void
+): () => void {
+  const path = `tenants/${tenantId}/audit_logs`;
+  return onSnapshot(
+    query(collection(db, path), orderBy('createdAt', 'desc')),
+    (snap) => onData(snap.docs.map((d) => d.data() as AuditLog)),
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+// ------------------------------------------------------------------
+// Tenant Operational Mutations
+// ------------------------------------------------------------------
+export async function saveProduct(
+  tenantId: string,
+  product: Omit<Product, 'tenantId' | 'createdAt' | 'updatedAt'>,
+  isEdit: boolean
+): Promise<void> {
+  const path = `tenants/${tenantId}/products/${product.productId}`;
+  try {
+    if (isEdit) {
+      await updateDoc(doc(db, `tenants/${tenantId}/products`, product.productId), {
+        name: product.name.trim().slice(0, 120),
+        sku: product.sku.trim().slice(0, 40),
+        category: product.category.trim().slice(0, 60),
+        unit: product.unit.trim().slice(0, 24),
+        purchasePriceXof: Math.max(0, product.purchasePriceXof),
+        sellingPriceXof: Math.max(0, product.sellingPriceXof),
+        stockQuantity: Math.max(0, product.stockQuantity),
+        minStockAlert: Math.max(0, product.minStockAlert),
+        active: product.active,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, `tenants/${tenantId}/products`, product.productId), {
+        ...product,
+        tenantId,
+        name: product.name.trim().slice(0, 120),
+        sku: product.sku.trim().slice(0, 40),
+        category: product.category.trim().slice(0, 60),
+        unit: product.unit.trim().slice(0, 24),
+        purchasePriceXof: Math.max(0, product.purchasePriceXof),
+        sellingPriceXof: Math.max(0, product.sellingPriceXof),
+        stockQuantity: Math.max(0, product.stockQuantity),
+        minStockAlert: Math.max(0, product.minStockAlert),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function removeProduct(tenantId: string, productId: string): Promise<void> {
+  const path = `tenants/${tenantId}/products/${productId}`;
+  try {
+    await deleteDoc(doc(db, `tenants/${tenantId}/products`, productId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adjustProductStock(
+  tenantId: string,
+  user: User,
+  product: Product,
+  type: 'in' | 'out' | 'adjustment',
+  quantity: number,
+  reason: string
+): Promise<void> {
+  const path = `tenants/${tenantId}/stock_movements`;
+  const prevStock = product.stockQuantity;
+  let newStock = prevStock;
+  let delta = quantity;
+  if (type === 'in') {
+    newStock = prevStock + Math.abs(quantity);
+    delta = Math.abs(quantity);
+  } else if (type === 'out') {
+    newStock = Math.max(0, prevStock - Math.abs(quantity));
+    delta = newStock - prevStock;
+  } else {
+    newStock = Math.max(0, quantity);
+    delta = newStock - prevStock;
+  }
+
+  const movId = sanitizeId('mov', product.sku);
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, `tenants/${tenantId}/products`, product.productId), {
+      stockQuantity: newStock,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, `tenants/${tenantId}/stock_movements`, movId), {
+      movementId: movId,
+      tenantId,
+      productId: product.productId,
+      productName: product.name.slice(0, 120),
+      type,
+      quantityDelta: delta,
+      previousStock: prevStock,
+      newStock,
+      reason: reason.trim().slice(0, 200) || 'Mouvement manuel',
+      actorUid: user.uid,
+      actorName: (user.displayName || user.email || 'Opérateur').slice(0, 120),
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveCustomer(
+  tenantId: string,
+  customer: Omit<Customer, 'tenantId' | 'createdAt' | 'updatedAt'>,
+  isEdit: boolean
+): Promise<void> {
+  const path = `tenants/${tenantId}/customers/${customer.customerId}`;
+  try {
+    if (isEdit) {
+      await updateDoc(doc(db, `tenants/${tenantId}/customers`, customer.customerId), {
+        name: customer.name.trim().slice(0, 120),
+        phone: customer.phone.trim().slice(0, 32),
+        email: customer.email.trim().slice(0, 180),
+        city: customer.city.trim().slice(0, 80),
+        creditBalanceXof: Math.max(0, customer.creditBalanceXof),
+        totalSpentXof: Math.max(0, customer.totalSpentXof),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, `tenants/${tenantId}/customers`, customer.customerId), {
+        ...customer,
+        tenantId,
+        name: customer.name.trim().slice(0, 120),
+        phone: customer.phone.trim().slice(0, 32),
+        email: customer.email.trim().slice(0, 180),
+        city: customer.city.trim().slice(0, 80),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveSupplier(
+  tenantId: string,
+  supplier: Omit<Supplier, 'tenantId' | 'createdAt' | 'updatedAt'>,
+  isEdit: boolean
+): Promise<void> {
+  const path = `tenants/${tenantId}/suppliers/${supplier.supplierId}`;
+  try {
+    if (isEdit) {
+      await updateDoc(doc(db, `tenants/${tenantId}/suppliers`, supplier.supplierId), {
+        name: supplier.name.trim().slice(0, 120),
+        phone: supplier.phone.trim().slice(0, 32),
+        email: supplier.email.trim().slice(0, 180),
+        category: supplier.category.trim().slice(0, 60),
+        city: supplier.city.trim().slice(0, 80),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, `tenants/${tenantId}/suppliers`, supplier.supplierId), {
+        ...supplier,
+        tenantId,
+        name: supplier.name.trim().slice(0, 120),
+        phone: supplier.phone.trim().slice(0, 32),
+        email: supplier.email.trim().slice(0, 180),
+        category: supplier.category.trim().slice(0, 60),
+        city: supplier.city.trim().slice(0, 80),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function createRegister(
+  tenantId: string,
+  name: string,
+  code: string,
+  branchName: string,
+  openingFloatXof: number,
+  activeCashierUid: string
+): Promise<void> {
+  const registerId = sanitizeId('reg', code);
+  const path = `tenants/${tenantId}/registers/${registerId}`;
+  try {
+    await setDoc(doc(db, `tenants/${tenantId}/registers`, registerId), {
+      registerId,
+      tenantId,
+      name: name.trim().slice(0, 80),
+      code: code.trim().toUpperCase().slice(0, 32),
+      branchName: branchName.trim().slice(0, 80),
+      status: 'open',
+      openingFloatXof: Math.max(0, openingFloatXof),
+      currentBalanceXof: Math.max(0, openingFloatXof),
+      activeCashierUid,
+      lastSyncAt: new Date().toISOString().slice(0, 32),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function toggleRegisterStatus(
+  tenantId: string,
+  register: Register,
+  userUid: string
+): Promise<void> {
+  const path = `tenants/${tenantId}/registers/${register.registerId}`;
+  const nextStatus = register.status === 'open' ? 'closed' : 'open';
+  try {
+    await updateDoc(doc(db, `tenants/${tenantId}/registers`, register.registerId), {
+      status: nextStatus,
+      activeCashierUid: nextStatus === 'open' ? userUid : '',
+      lastSyncAt: new Date().toISOString().slice(0, 32),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function inviteTenantMember(
+  tenant: Tenant,
+  invitedBy: User,
+  email: string,
+  name: string,
+  role: TenantRole,
+  assignedRegisterId: string
+): Promise<void> {
+  const inviteId = sanitizeId('inv', role);
+  const path = `invites/${inviteId}`;
+  try {
+    await setDoc(doc(db, 'invites', inviteId), {
+      inviteId,
+      tenantId: tenant.tenantId,
+      tenantName: tenant.name.slice(0, 120),
+      tenantSlug: tenant.slug.slice(0, 48),
+      tenantOwnerUid: tenant.ownerUid,
+      email: email.trim().toLowerCase().slice(0, 180),
+      name: name.trim().slice(0, 120),
+      role,
+      assignedRegisterId: assignedRegisterId || 'reg_main',
+      status: 'pending',
+      invitedByUid: invitedBy.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function revokeTenantInvite(inviteId: string): Promise<void> {
+  const path = `invites/${inviteId}`;
+  try {
+    await updateDoc(doc(db, 'invites', inviteId), {
+      status: 'revoked',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateMemberRoleOrStatus(
+  tenantId: string,
+  actor: User,
+  member: TenantMember,
+  role: TenantRole,
+  status: 'active' | 'suspended'
+): Promise<void> {
+  const path = `tenants/${tenantId}/members/${member.uid}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, `tenants/${tenantId}/members`, member.uid), {
+      role,
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    const logId = sanitizeId('log', 'rbac');
+    batch.set(doc(db, `tenants/${tenantId}/audit_logs`, logId), {
+      logId,
+      tenantId,
+      actorUid: actor.uid,
+      actorEmail: (actor.email || '').slice(0, 180),
+      actorRole: 'admin',
+      action: 'MEMBER_UPDATED',
+      targetType: 'member',
+      targetId: member.uid.slice(0, 64),
+      details: `${member.email} -> rôle ${role}, statut ${status}`.slice(0, 300),
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export interface CheckoutInput {
+  tenantId: string;
+  registerId: string;
+  user: User;
+  customerId: string;
+  customerName: string;
+  paymentMethod: PaymentMethod;
+  paymentReference: string;
+  subtotalXof: number;
+  discountXof: number;
+  totalXof: number;
+  amountTenderedXof: number;
+  changeXof: number;
+  items: SaleLineItem[];
+  productsSnapshot: Product[];
+}
+
+export async function commitOnlineSale(input: CheckoutInput): Promise<Sale> {
+  const clientTxId = sanitizeId('tx', input.registerId || 'pos');
+  const path = `tenants/${input.tenantId}/sales/${clientTxId}`;
+  const localCreatedAt = new Date().toISOString();
+  const cashierName = (input.user.displayName || input.user.email?.split('@')[0] || 'Caissier').slice(
+    0,
+    120
+  );
+
+  const batch = writeBatch(db);
+  const salePayload = {
+    saleId: clientTxId,
+    clientTxId,
+    tenantId: input.tenantId,
+    registerId: input.registerId,
+    cashierUid: input.user.uid,
+    cashierName,
+    customerId: input.customerId,
+    customerName: input.customerName.slice(0, 120),
+    paymentMethod: input.paymentMethod,
+    paymentReference: input.paymentReference.trim().slice(0, 80),
+    subtotalXof: input.subtotalXof,
+    discountXof: input.discountXof,
+    totalXof: input.totalXof,
+    amountTenderedXof: input.amountTenderedXof,
+    changeXof: input.changeXof,
+    itemCount: input.items.length,
+    items: input.items,
+    syncOrigin: 'online' as const,
+    localCreatedAt,
+    createdAt: serverTimestamp(),
+  };
+
+  batch.set(doc(db, `tenants/${input.tenantId}/sales`, clientTxId), salePayload);
+
+  for (const line of input.items) {
+    const prod = input.productsSnapshot.find((p) => p.productId === line.productId);
+    if (prod) {
+      const prevStock = Math.max(0, prod.stockQuantity);
+      const nextStock = Math.max(0, prevStock - line.quantity);
+      batch.update(doc(db, `tenants/${input.tenantId}/products`, line.productId), {
+        stockQuantity: nextStock,
+        updatedAt: serverTimestamp(),
+      });
+
+      const movId = sanitizeId('mov', line.sku);
+      batch.set(doc(db, `tenants/${input.tenantId}/stock_movements`, movId), {
+        movementId: movId,
+        tenantId: input.tenantId,
+        productId: line.productId,
+        productName: line.name.slice(0, 120),
+        type: 'sale',
+        quantityDelta: -line.quantity,
+        previousStock: prevStock,
+        newStock: nextStock,
+        reason: `Vente caisse ${clientTxId}`.slice(0, 200),
+        actorUid: input.user.uid,
+        actorName: cashierName,
+        createdAt: serverTimestamp(),
+      });
+    }
+  }
+
+  if (input.registerId) {
+    batch.update(doc(db, `tenants/${input.tenantId}/registers`, input.registerId), {
+      currentBalanceXof: increment(input.totalXof),
+      lastSyncAt: localCreatedAt.slice(0, 32),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  if (input.customerId) {
+    batch.update(doc(db, `tenants/${input.tenantId}/customers`, input.customerId), {
+      totalSpentXof: increment(input.totalXof),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+    return {
+      ...salePayload,
+      createdAt: localCreatedAt,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}

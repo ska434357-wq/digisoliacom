@@ -1,0 +1,540 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Platform super-administrator record for DIGISOLIA CLOUD.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "name", "createdAt"]
+    },
+    "Plan": {
+      "title": "Plan",
+      "description": "SaaS subscription tier configured by DIGISOLIA Super Admin.",
+      "type": "object",
+      "properties": {
+        "planId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetAudience": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "priceXof": { "type": "number" },
+        "billingCycle": { "type": "string", "enum": ["monthly", "annual"] },
+        "maxRegisters": { "type": "integer" },
+        "maxUsers": { "type": "integer" },
+        "maxProducts": { "type": "integer" },
+        "features": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "planId",
+        "name",
+        "targetAudience",
+        "priceXof",
+        "billingCycle",
+        "maxRegisters",
+        "maxUsers",
+        "maxProducts",
+        "features",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile and active workspace preference.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "activeTenantId": { "type": "string", "maxLength": 128 },
+        "preferredSubdomain": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "activeTenantId", "preferredSubdomain", "createdAt", "updatedAt"]
+    },
+    "Tenant": {
+      "title": "Tenant",
+      "description": "Isolated merchant workspace (commerce) on DIGISOLIA CLOUD.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "slug": { "type": "string", "pattern": "^[a-z0-9\\-]+$", "maxLength": 48 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerEmail": { "type": "string", "format": "email", "maxLength": 180 },
+        "status": { "type": "string", "enum": ["active", "suspended", "trial"] },
+        "planId": { "type": "string", "maxLength": 64 },
+        "subscriptionStatus": { "type": "string", "enum": ["active", "trial", "expired", "suspended"] },
+        "subscriptionEndAt": { "type": "string", "maxLength": 40 },
+        "country": { "type": "string", "maxLength": 8 },
+        "currency": { "type": "string", "maxLength": 8 },
+        "timezone": { "type": "string", "maxLength": 64 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "city": { "type": "string", "maxLength": 80 },
+        "address": { "type": "string", "maxLength": 200 },
+        "syncEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "name",
+        "slug",
+        "ownerUid",
+        "ownerEmail",
+        "status",
+        "planId",
+        "subscriptionStatus",
+        "subscriptionEndAt",
+        "country",
+        "currency",
+        "timezone",
+        "phone",
+        "city",
+        "address",
+        "syncEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TenantMember": {
+      "title": "TenantMember",
+      "description": "RBAC membership binding a user UID to a specific commerce.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "manager", "cashier", "stock_manager", "accountant"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "assignedRegisterId": { "type": "string", "maxLength": 64 },
+        "inviteId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "tenantId",
+        "tenantOwnerUid",
+        "email",
+        "name",
+        "role",
+        "status",
+        "assignedRegisterId",
+        "inviteId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Register": {
+      "title": "Register",
+      "description": "Point of sale cash register (caisse) belonging to a commerce.",
+      "type": "object",
+      "properties": {
+        "registerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "branchName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "openingFloatXof": { "type": "number" },
+        "currentBalanceXof": { "type": "number" },
+        "activeCashierUid": { "type": "string", "maxLength": 128 },
+        "lastSyncAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "registerId",
+        "tenantId",
+        "name",
+        "code",
+        "branchName",
+        "status",
+        "openingFloatXof",
+        "currentBalanceXof",
+        "activeCashierUid",
+        "lastSyncAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Inventory item belonging to a single commerce.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "purchasePriceXof": { "type": "number" },
+        "sellingPriceXof": { "type": "number" },
+        "stockQuantity": { "type": "number" },
+        "minStockAlert": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "productId",
+        "tenantId",
+        "name",
+        "sku",
+        "category",
+        "unit",
+        "purchasePriceXof",
+        "sellingPriceXof",
+        "stockQuantity",
+        "minStockAlert",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Customer profile scoped to a commerce.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 180 },
+        "city": { "type": "string", "maxLength": 80 },
+        "creditBalanceXof": { "type": "number" },
+        "totalSpentXof": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "customerId",
+        "tenantId",
+        "name",
+        "phone",
+        "email",
+        "city",
+        "creditBalanceXof",
+        "totalSpentXof",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Supplier contact scoped to a commerce.",
+      "type": "object",
+      "properties": {
+        "supplierId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 180 },
+        "category": { "type": "string", "maxLength": 60 },
+        "city": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "supplierId",
+        "tenantId",
+        "name",
+        "phone",
+        "email",
+        "category",
+        "city",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Immutable POS sale transaction with deduplicated clientTxId.",
+      "type": "object",
+      "properties": {
+        "saleId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "clientTxId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "registerId": { "type": "string", "maxLength": 64 },
+        "cashierUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cashierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerId": { "type": "string", "maxLength": 64 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "paymentMethod": { "type": "string", "enum": ["cash", "orange_money", "moov_money", "wave", "card"] },
+        "paymentReference": { "type": "string", "maxLength": 80 },
+        "subtotalXof": { "type": "number" },
+        "discountXof": { "type": "number" },
+        "totalXof": { "type": "number" },
+        "amountTenderedXof": { "type": "number" },
+        "changeXof": { "type": "number" },
+        "itemCount": { "type": "integer" },
+        "items": { "type": "array" },
+        "syncOrigin": { "type": "string", "enum": ["online", "offline_queue"] },
+        "localCreatedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "saleId",
+        "clientTxId",
+        "tenantId",
+        "registerId",
+        "cashierUid",
+        "cashierName",
+        "customerId",
+        "customerName",
+        "paymentMethod",
+        "paymentReference",
+        "subtotalXof",
+        "discountXof",
+        "totalXof",
+        "amountTenderedXof",
+        "changeXof",
+        "itemCount",
+        "items",
+        "syncOrigin",
+        "localCreatedAt",
+        "createdAt"
+      ]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Immutable stock movement ledger entry.",
+      "type": "object",
+      "properties": {
+        "movementId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "productId": { "type": "string", "maxLength": 64 },
+        "productName": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["in", "out", "adjustment", "sale"] },
+        "quantityDelta": { "type": "number" },
+        "previousStock": { "type": "number" },
+        "newStock": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 200 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "movementId",
+        "tenantId",
+        "productId",
+        "productName",
+        "type",
+        "quantityDelta",
+        "previousStock",
+        "newStock",
+        "reason",
+        "actorUid",
+        "actorName",
+        "createdAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable audit event for tenant security and operations.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 180 },
+        "actorRole": { "type": "string", "maxLength": 32 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetType": { "type": "string", "maxLength": 40 },
+        "targetId": { "type": "string", "maxLength": 64 },
+        "details": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "logId",
+        "tenantId",
+        "actorUid",
+        "actorEmail",
+        "actorRole",
+        "action",
+        "targetType",
+        "targetId",
+        "details",
+        "createdAt"
+      ]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Tenant assistance request with explicit audited support access flag.",
+      "type": "object",
+      "properties": {
+        "ticketId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantName": { "type": "string", "maxLength": 120 },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "requesterEmail": { "type": "string", "maxLength": 180 },
+        "subject": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 1000 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "supportAccessGranted": { "type": "boolean" },
+        "assignedAdminNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ticketId",
+        "tenantId",
+        "tenantName",
+        "requesterUid",
+        "requesterEmail",
+        "subject",
+        "description",
+        "priority",
+        "status",
+        "supportAccessGranted",
+        "assignedAdminNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SubscriptionPayment": {
+      "title": "SubscriptionPayment",
+      "description": "SaaS billing transaction for merchant subscription renewals.",
+      "type": "object",
+      "properties": {
+        "txId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantName": { "type": "string", "maxLength": 120 },
+        "planId": { "type": "string", "maxLength": 64 },
+        "amountXof": { "type": "number" },
+        "method": { "type": "string", "enum": ["orange_money", "moov_money", "wave", "bank_transfer"] },
+        "reference": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["paid", "pending"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "txId",
+        "tenantId",
+        "tenantName",
+        "planId",
+        "amountXof",
+        "method",
+        "reference",
+        "status",
+        "createdByUid",
+        "createdAt"
+      ]
+    },
+    "TenantInvite": {
+      "title": "TenantInvite",
+      "description": "Email-verified invitation to join a commerce with a fixed RBAC role.",
+      "type": "object",
+      "properties": {
+        "inviteId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantName": { "type": "string", "maxLength": 120 },
+        "tenantSlug": { "type": "string", "maxLength": 48 },
+        "tenantOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "manager", "cashier", "stock_manager", "accountant"] },
+        "assignedRegisterId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "claimed", "revoked"] },
+        "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "inviteId",
+        "tenantId",
+        "tenantName",
+        "tenantSlug",
+        "tenantOwnerUid",
+        "email",
+        "name",
+        "role",
+        "assignedRegisterId",
+        "status",
+        "invitedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Platform super-administrators authorized for global DIGISOLIA management."
+    },
+    "/plans/{planId}": {
+      "schema": { "$ref": "#/entities/Plan" },
+      "description": "Commercial SaaS subscription plans managed by DIGISOLIA Super Admin."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Personal user profile and preferred active tenant."
+    },
+    "/users/{uid}/memberships/{tenantId}": {
+      "schema": { "$ref": "#/entities/TenantMember" },
+      "description": "User's authorized commerce memberships index."
+    },
+    "/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/TenantInvite" },
+      "description": "Email-bound invitations for joining a commerce."
+    },
+    "/tenants/{tenantId}": {
+      "schema": { "$ref": "#/entities/Tenant" },
+      "description": "Merchant workspace metadata, subdomain slug, and subscription state."
+    },
+    "/tenants/{tenantId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/TenantMember" },
+      "description": "Tenant-scoped RBAC role assignment."
+    },
+    "/tenants/{tenantId}/registers/{registerId}": {
+      "schema": { "$ref": "#/entities/Register" },
+      "description": "Cash registers (caisses) belonging to the tenant."
+    },
+    "/tenants/{tenantId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Product catalog belonging to the tenant."
+    },
+    "/tenants/{tenantId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer directory belonging to the tenant."
+    },
+    "/tenants/{tenantId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Supplier directory belonging to the tenant."
+    },
+    "/tenants/{tenantId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "Immutable POS sales ledger belonging to the tenant."
+    },
+    "/tenants/{tenantId}/stock_movements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Immutable stock movement history belonging to the tenant."
+    },
+    "/tenants/{tenantId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable operational and security audit log belonging to the tenant."
+    },
+    "/support_tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Support tickets submitted by merchants to DIGISOLIA."
+    },
+    "/payment_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPayment" },
+      "description": "SaaS subscription payment records."
+    }
+  }
+}
