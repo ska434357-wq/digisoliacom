@@ -86,12 +86,35 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
     setAuthError(null);
     try {
       await signInWithGoogle();
-    } catch (error) {
-      setAuthError(
-        error instanceof Error
-          ? error.message
-          : 'Impossible de finaliser la connexion Google.'
-      );
+    } catch (error: unknown) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : '';
+      const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+
+      if (code === 'auth/unauthorized-domain' || rawMessage.includes('auth/unauthorized-domain')) {
+        const currentHost =
+          typeof window !== 'undefined' ? window.location.hostname : 'ce domaine';
+        setAuthError(
+          `Domaine non autorisé (${currentHost}). Ajoutez « ${currentHost} » dans Firebase Console → Authentication → Settings → Authorized domains (projet profound-contact-pgt36), ou ouvrez l'application depuis l'URL de développement autorisée.`
+        );
+      } else if (code === 'auth/popup-blocked' || rawMessage.includes('auth/popup-blocked')) {
+        setAuthError(
+          'La fenêtre de connexion Google a été bloquée par votre navigateur mobile. Autorisez les fenêtres pop-up pour ce site puis réessayez.'
+        );
+      } else if (
+        code === 'auth/popup-closed-by-user' ||
+        rawMessage.includes('auth/popup-closed-by-user')
+      ) {
+        setAuthError('Connexion annulée avant la fin de la validation Google.');
+      } else {
+        setAuthError(
+          error instanceof Error
+            ? error.message
+            : 'Impossible de finaliser la connexion Google.'
+        );
+      }
     } finally {
       setLoading(false);
     }
