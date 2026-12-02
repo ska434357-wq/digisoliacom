@@ -4,6 +4,7 @@ import {
   Building2,
   CheckCircle2,
   Globe,
+  KeyRound,
   Menu,
   ShieldCheck,
   Store,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { signInWithGoogle } from '../lib/firebase';
+import { normalizeAccessCode } from '../types/digisolia';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface PortalAuthViewProps {
@@ -78,10 +80,18 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
   const [imgFailed, setImgFailed] = useState(false);
   const [activeSubdomain, setActiveSubdomain] = useState<SubdomainKey>('commerce');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [accessCode, setAccessCode] = useState('');
 
   const selectedProfile = SUBDOMAIN_PROFILES[activeSubdomain];
 
-  const handleSignIn = async () => {
+  const handleSignIn = async (clearPendingCode = true) => {
+    if (clearPendingCode) {
+      try {
+        sessionStorage.removeItem('digisolia_pending_access_code');
+      } catch {
+        // ignore storage errors
+      }
+    }
     setLoading(true);
     setAuthError(null);
     try {
@@ -118,6 +128,23 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleCodeSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = normalizeAccessCode(accessCode);
+    if (clean.length < 6) {
+      setAuthError(
+        'Saisissez le code commerce complet fourni par votre administrateur (ex: DGS-7K9P-42MX).'
+      );
+      return;
+    }
+    try {
+      sessionStorage.setItem('digisolia_pending_access_code', clean);
+    } catch {
+      // ignore storage errors
+    }
+    await handleSignIn(false);
   };
 
   return (
@@ -162,7 +189,7 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <button
               type="button"
-              onClick={handleSignIn}
+              onClick={() => handleSignIn(true)}
               disabled={loading}
               className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
             >
@@ -286,7 +313,7 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
                 <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
-                    onClick={handleSignIn}
+                    onClick={() => handleSignIn(true)}
                     disabled={loading}
                     className="inline-flex items-center gap-2.5 px-5 py-3 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors disabled:opacity-60 cursor-pointer"
                   >
@@ -298,6 +325,36 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
 
                   <PWAInstallButton variant="full" />
                 </div>
+
+                <form
+                  onSubmit={handleCodeSignIn}
+                  className="mt-5 p-3.5 sm:p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5"
+                >
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                    <KeyRound className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                    <span>Vous avez reçu un code d’accès commerce ?</span>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={accessCode}
+                      onChange={(e) => setAccessCode(e.target.value.toUpperCase())}
+                      placeholder="Ex: DGS-7K9P-42MX"
+                      className="flex-1 px-3 py-2 text-xs sm:text-sm font-mono uppercase border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                    <button
+                      type="submit"
+                      disabled={loading || !accessCode.trim()}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      Accéder par code
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Après saisie du code, validez votre compte Google pour ouvrir directement votre
+                    commerce.
+                  </p>
+                </form>
 
                 <p className="mt-3 text-xs text-slate-500">
                   Authentification sécurisée Firebase · Fuseau Africa/Ouagadougou · Devise XOF

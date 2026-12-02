@@ -469,6 +469,43 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "TenantAccessCode": {
+      "title": "TenantAccessCode",
+      "description": "Admin-issued access code allowing a verified user to connect directly to a configured commerce with an assigned RBAC role.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 6, "maxLength": 32 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tenantSlug": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "tenantOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["admin", "manager", "cashier", "stock_manager", "accountant"] },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "used", "revoked"] },
+        "maxUses": { "type": "integer" },
+        "usesCount": { "type": "integer" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lastUsedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code",
+        "tenantId",
+        "tenantName",
+        "tenantSlug",
+        "tenantOwnerUid",
+        "role",
+        "label",
+        "status",
+        "maxUses",
+        "usesCount",
+        "createdByUid",
+        "lastUsedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -491,6 +528,10 @@
     "/invites/{inviteId}": {
       "schema": { "$ref": "#/entities/TenantInvite" },
       "description": "Email-bound invitations for joining a commerce."
+    },
+    "/access_codes/{codeId}": {
+      "schema": { "$ref": "#/entities/TenantAccessCode" },
+      "description": "Admin-issued access codes for direct commerce onboarding and terminal login."
     },
     "/tenants/{tenantId}": {
       "schema": { "$ref": "#/entities/Tenant" },

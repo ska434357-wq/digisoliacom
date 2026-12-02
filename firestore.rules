@@ -210,6 +210,35 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAccessCode(data, codeId) {
+      return data.keys().hasAll([
+          'code', 'tenantId', 'tenantName', 'tenantSlug', 'tenantOwnerUid',
+          'role', 'label', 'status', 'maxUses', 'usesCount',
+          'createdByUid', 'lastUsedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'tenantId', 'tenantName', 'tenantSlug', 'tenantOwnerUid',
+          'role', 'label', 'status', 'maxUses', 'usesCount',
+          'createdByUid', 'lastUsedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.code == codeId
+        && isValidId(data.code)
+        && data.code.size() >= 6 && data.code.size() <= 32
+        && isValidId(data.tenantId)
+        && isStr(data.tenantName, 1, 120)
+        && isStr(data.tenantSlug, 1, 48)
+        && isStr(data.tenantOwnerUid, 1, 128)
+        && data.role in ['admin', 'manager', 'cashier', 'stock_manager', 'accountant']
+        && isStr(data.label, 1, 80)
+        && data.status in ['active', 'used', 'revoked']
+        && data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 100
+        && data.usesCount is int && data.usesCount >= 0 && data.usesCount <= data.maxUses
+        && isStr(data.createdByUid, 1, 128)
+        && isStr(data.lastUsedByUid, 0, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidRegister(data, tenantId, registerId) {
       return data.keys().hasAll([
           'registerId', 'tenantId', 'name', 'code', 'branchName', 'status',
@@ -533,6 +562,63 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /access_codes/{codeId} {
+      allow get: if isVerified() && isValidId(codeId);
+      allow list: if isPlatformAdmin()
+        || (isVerified() && (
+          resource.data.createdByUid == request.auth.uid
+          || resource.data.tenantOwnerUid == request.auth.uid
+        ));
+      allow create: if isVerified() && isValidId(codeId)
+        && isValidId(incoming().tenantId)
+        && isValidAccessCode(incoming(), codeId)
+        && incoming().status == 'active'
+        && incoming().usesCount == 0
+        && incoming().createdByUid == request.auth.uid
+        && incoming().lastUsedByUid == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isPlatformAdmin()
+          || (isTenantAdmin(incoming().tenantId) && tenantActive(incoming().tenantId))
+          || (!tenantExists(incoming().tenantId) && getAfter(tenantPath(incoming().tenantId)).data.ownerUid == request.auth.uid)
+        );
+      allow update: if isVerified() && isValidId(codeId)
+        && isValidAccessCode(incoming(), codeId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().code == existing().code
+        && incoming().tenantId == existing().tenantId
+        && incoming().tenantName == existing().tenantName
+        && incoming().tenantSlug == existing().tenantSlug
+        && incoming().tenantOwnerUid == existing().tenantOwnerUid
+        && incoming().role == existing().role
+        && incoming().label == existing().label
+        && incoming().maxUses == existing().maxUses
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().updatedAt == request.time
+        && existing().status == 'active'
+        && (
+          (
+            (isPlatformAdmin() || isTenantAdmin(existing().tenantId))
+            && incoming().status == 'revoked'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+          || (
+            existing().usesCount < existing().maxUses
+            && incoming().usesCount == existing().usesCount + 1
+            && (
+              (incoming().usesCount < existing().maxUses && incoming().status == 'active')
+              || (incoming().usesCount == existing().maxUses && incoming().status == 'used')
+            )
+            && incoming().lastUsedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['usesCount', 'status', 'lastUsedByUid', 'updatedAt'])
+            && existsAfter(memberPath(existing().tenantId, request.auth.uid))
+            && getAfter(memberPath(existing().tenantId, request.auth.uid)).data.role == existing().role
+          )
+        );
+      allow delete: if false;
+    }
+
     match /support_tickets/{ticketId} {
       allow get: if isValidId(ticketId) && (isPlatformAdmin() || (isSignedIn() && existing().requesterUid == request.auth.uid));
       allow list: if isPlatformAdmin() || (isSignedIn() && resource.data.requesterUid == request.auth.uid);
@@ -628,6 +714,19 @@ service cloud.firestore {
               && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.role == incoming().role
               && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.status == 'pending'
               && getAfter(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.status == 'claimed'
+            )
+            || (
+              memberUid == request.auth.uid
+              && incoming().status == 'active'
+              && incoming().email == request.auth.token.email
+              && isValidId(incoming().inviteId)
+              && tenantActive(tenantId)
+              && exists(/databases/$(database)/documents/access_codes/$(incoming().inviteId))
+              && get(/databases/$(database)/documents/access_codes/$(incoming().inviteId)).data.tenantId == tenantId
+              && get(/databases/$(database)/documents/access_codes/$(incoming().inviteId)).data.role == incoming().role
+              && get(/databases/$(database)/documents/access_codes/$(incoming().inviteId)).data.status == 'active'
+              && get(/databases/$(database)/documents/access_codes/$(incoming().inviteId)).data.usesCount < get(/databases/$(database)/documents/access_codes/$(incoming().inviteId)).data.maxUses
+              && getAfter(/databases/$(database)/documents/access_codes/$(incoming().inviteId)).data.usesCount == get(/databases/$(database)/documents/access_codes/$(incoming().inviteId)).data.usesCount + 1
             )
           );
         allow update: if isVerified() && isValidId(tenantId) && isValidId(memberUid)
@@ -774,6 +873,7 @@ service cloud.firestore {
             isTenantMember(tenantId)
             || isPlatformAdmin()
             || (!tenantExists(tenantId) && getAfter(tenantPath(tenantId)).data.ownerUid == request.auth.uid)
+            || (existsAfter(memberPath(tenantId, request.auth.uid)) && getAfter(memberPath(tenantId, request.auth.uid)).data.status == 'active')
           );
         allow update, delete: if false;
       }

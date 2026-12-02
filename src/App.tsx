@@ -8,12 +8,15 @@ import {
   SubscriptionPayment,
   SupportTicket,
   Tenant,
+  TenantAccessCode,
   TenantInvite,
   TenantMember,
 } from './types/digisolia';
 import {
+  claimTenantAccessCode,
   ensureDefaultPlansIfEmpty,
   ensureUserProfile,
+  subscribeAllAccessCodesForPlatformAdmin,
   subscribeAllTenantsForPlatformAdmin,
   subscribeAuthoritativeMember,
   subscribePendingInvitesForEmail,
@@ -65,8 +68,10 @@ export default function App() {
   const [memberships, setMemberships] = useState<TenantMember[]>([]);
   const [pendingInvites, setPendingInvites] = useState<TenantInvite[]>([]);
   const [allTenants, setAllTenants] = useState<Tenant[]>([]);
+  const [allAccessCodes, setAllAccessCodes] = useState<TenantAccessCode[]>([]);
   const [allPayments, setAllPayments] = useState<SubscriptionPayment[]>([]);
   const [allTickets, setAllTickets] = useState<SupportTicket[]>([]);
+  const [pendingCodeError, setPendingCodeError] = useState<string | null>(null);
 
   useEffect(() => {
     testConnection();
@@ -103,6 +108,36 @@ export default function App() {
 
         if (adminFlag) {
           await ensureDefaultPlansIfEmpty();
+        }
+
+        // Check if user initiated login with a Commerce Access Code
+        let pendingCode = '';
+        try {
+          pendingCode = sessionStorage.getItem('digisolia_pending_access_code') || '';
+          if (pendingCode) {
+            sessionStorage.removeItem('digisolia_pending_access_code');
+          }
+        } catch {
+          pendingCode = '';
+        }
+
+        if (pendingCode) {
+          try {
+            const claimed = await claimTenantAccessCode(nextUser, pendingCode);
+            setPendingCodeError(null);
+            setSelectedTenantId(claimed.tenantId);
+            setMode('tenant');
+            const slugHost = `${claimed.tenantSlug}.digisolia.com`;
+            setRequestedHost(slugHost);
+            updateUrlHost(slugHost);
+            return;
+          } catch (err) {
+            setPendingCodeError(
+              err instanceof Error ? err.message : "Code d'accès invalide ou expiré."
+            );
+            setMode('launcher');
+            return;
+          }
         }
 
         const host = resolveInitialHost();
@@ -142,6 +177,7 @@ export default function App() {
     if (!authReady || !user || !isPlatformAdmin) return;
     const unsubs: Array<() => void> = [];
     unsubs.push(subscribeAllTenantsForPlatformAdmin(setAllTenants));
+    unsubs.push(subscribeAllAccessCodesForPlatformAdmin(setAllAccessCodes));
     unsubs.push(subscribeSubscriptionPayments(setAllPayments));
     unsubs.push(subscribeSupportTickets(true, user.uid, setAllTickets));
     return () => unsubs.forEach((u) => u());
@@ -218,6 +254,7 @@ export default function App() {
         <SuperAdminConsole
           user={user}
           tenants={allTenants}
+          accessCodes={allAccessCodes}
           plans={plans}
           payments={allPayments}
           tickets={allTickets}
@@ -241,6 +278,8 @@ export default function App() {
           memberships={memberships}
           pendingInvites={pendingInvites}
           plans={plans}
+          initialCodeError={pendingCodeError}
+          onClearCodeError={() => setPendingCodeError(null)}
           onEnterSuperAdmin={handleEnterSuperAdmin}
           onSelectTenant={handleOpenTenant}
         />

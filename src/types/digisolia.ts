@@ -84,6 +84,23 @@ export interface TenantInvite {
   updatedAt?: unknown;
 }
 
+export interface TenantAccessCode {
+  code: string;
+  tenantId: string;
+  tenantName: string;
+  tenantSlug: string;
+  tenantOwnerUid: string;
+  role: TenantRole;
+  label: string;
+  status: 'active' | 'used' | 'revoked';
+  maxUses: number;
+  usesCount: number;
+  createdByUid: string;
+  lastUsedByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface Register {
   registerId: string;
   tenantId: string;
@@ -363,4 +380,31 @@ export function sanitizeSlug(input: string): string {
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
     .slice(0, 40);
+}
+
+const ACCESS_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+export function generateAccessCode(): string {
+  const bytes = new Uint8Array(8);
+  if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let chars = '';
+  for (let i = 0; i < bytes.length; i++) {
+    chars += ACCESS_CODE_ALPHABET[bytes[i] % ACCESS_CODE_ALPHABET.length];
+  }
+  return `DGS-${chars.slice(0, 4)}-${chars.slice(4, 8)}`;
+}
+
+export function normalizeAccessCode(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 32);
 }

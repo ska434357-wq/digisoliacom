@@ -5,11 +5,14 @@ import {
   ArrowLeftRight,
   BarChart3,
   Boxes,
+  Check,
   CheckCircle2,
   CloudUpload,
+  Copy,
   CreditCard,
   Download,
   Headphones,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -48,6 +51,7 @@ import {
   Supplier,
   SupportTicket,
   Tenant,
+  TenantAccessCode,
   TenantInvite,
   TenantMember,
   TenantRole,
@@ -59,13 +63,16 @@ import {
   commitOnlineSale,
   createRegister,
   createSupportTicket,
+  createTenantAccessCode,
   inviteTenantMember,
   removeProduct,
+  revokeTenantAccessCode,
   revokeTenantInvite,
   saveCustomer,
   saveProduct,
   saveSupplier,
   subscribeSupportTickets,
+  subscribeTenantAccessCodesByCreator,
   subscribeTenantAuditLogs,
   subscribeTenantCustomers,
   subscribeTenantInvites,
@@ -141,6 +148,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [members, setMembers] = useState<TenantMember[]>([]);
   const [invites, setInvites] = useState<TenantInvite[]>([]);
+  const [accessCodes, setAccessCodes] = useState<TenantAccessCode[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [myTickets, setMyTickets] = useState<SupportTicket[]>([]);
 
@@ -217,6 +225,13 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
     role: 'cashier' as TenantRole,
     assignedRegisterId: 'reg_main',
   });
+  const [codeForm, setCodeForm] = useState({
+    role: 'cashier' as TenantRole,
+    label: 'Accès Caisse / Équipe',
+    maxUses: 3,
+  });
+  const [codeBusy, setCodeBusy] = useState(false);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [regForm, setRegForm] = useState({
     name: '',
     code: 'CAISSE-02',
@@ -302,6 +317,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
     if (perms.team) {
       unsubs.push(subscribeTenantMembers(tenant.tenantId, setMembers));
       unsubs.push(subscribeTenantInvites(tenant.tenantId, user.uid, setInvites));
+      unsubs.push(subscribeTenantAccessCodesByCreator(tenant.tenantId, user.uid, setAccessCodes));
       unsubs.push(subscribeTenantAuditLogs(tenant.tenantId, setAuditLogs));
       unsubs.push(subscribeSupportTickets(false, user.uid, setMyTickets));
     }
@@ -2704,6 +2720,160 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                     ))}
                   </div>
                 </div>
+              </div>
+
+              {/* Codes d'accès rapides */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-teal-700" />
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900">
+                        Codes d’accès rapides au commerce
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Générez un code direct pour connecter un terminal ou un collaborateur sans invitation par e-mail préalable.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setCodeBusy(true);
+                    try {
+                      await createTenantAccessCode(tenant, user, {
+                        role: codeForm.role,
+                        label: codeForm.label,
+                        maxUses: codeForm.maxUses,
+                      });
+                    } finally {
+                      setCodeBusy(false);
+                    }
+                  }}
+                  className="grid grid-cols-1 sm:grid-cols-4 gap-3"
+                >
+                  <input
+                    type="text"
+                    required
+                    placeholder="Libellé (ex: Caisse 02)"
+                    value={codeForm.label}
+                    onChange={(e) => setCodeForm({ ...codeForm, label: e.target.value })}
+                    className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  />
+                  <select
+                    value={codeForm.role}
+                    onChange={(e) =>
+                      setCodeForm({ ...codeForm, role: e.target.value as TenantRole })
+                    }
+                    className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  >
+                    {(Object.keys(ROLE_LABELS) as TenantRole[]).map((r) => (
+                      <option key={r} value={r}>
+                        {ROLE_LABELS[r]}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    required
+                    value={codeForm.maxUses}
+                    onChange={(e) =>
+                      setCodeForm({
+                        ...codeForm,
+                        maxUses: Math.min(100, Math.max(1, Number(e.target.value) || 1)),
+                      })
+                    }
+                    className="px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg tabular-nums"
+                    title="Nombre maximal d'utilisations"
+                  />
+                  <button
+                    type="submit"
+                    disabled={codeBusy}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    {codeBusy ? 'Génération...' : 'Générer un code'}
+                  </button>
+                </form>
+
+                {accessCodes.length > 0 ? (
+                  <div className="divide-y divide-slate-200 border-t border-slate-200 pt-2">
+                    {accessCodes.map((ac) => {
+                      const isActive = ac.status === 'active' && ac.usesCount < ac.maxUses;
+                      return (
+                        <div
+                          key={ac.code}
+                          className="py-3 flex flex-wrap items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-sm font-bold tracking-wider text-slate-900 tabular-nums">
+                                {ac.code}
+                              </span>
+                              <span className="text-xs font-medium text-slate-600">
+                                {ROLE_LABELS[ac.role]}
+                              </span>
+                              <span
+                                className={`text-xs font-medium ${
+                                  isActive
+                                    ? 'text-emerald-700'
+                                    : ac.status === 'revoked'
+                                    ? 'text-rose-700'
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                · {isActive ? 'Actif' : ac.status === 'revoked' ? 'Révoqué' : 'Épuisé'}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                              {ac.label} · {ac.usesCount}/{ac.maxUses} utilisation(s)
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(ac.code);
+                                setCopiedCode(ac.code);
+                                setTimeout(() => setCopiedCode(null), 2000);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 rounded-md hover:bg-slate-200 cursor-pointer"
+                            >
+                              {copiedCode === ac.code ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                  Copié
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" />
+                                  Copier
+                                </>
+                              )}
+                            </button>
+                            {isActive && (
+                              <button
+                                type="button"
+                                onClick={() => revokeTenantAccessCode(ac.code)}
+                                className="px-2.5 py-1 text-xs font-medium text-rose-700 border border-rose-200 rounded-md hover:bg-rose-50 cursor-pointer"
+                              >
+                                Révoquer
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 pt-1">
+                    Aucun code créé depuis cet espace pour le moment.
+                  </p>
+                )}
               </div>
 
               {/* Caisses + Support */}

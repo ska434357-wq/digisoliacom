@@ -31,10 +31,13 @@ import {
   Supplier,
   SupportTicket,
   Tenant,
+  TenantAccessCode,
   TenantInvite,
   TenantMember,
   TenantRole,
   UserProfile,
+  generateAccessCode,
+  normalizeAccessCode,
   sanitizeId,
   sanitizeSlug,
 } from '../types/digisolia';
@@ -300,12 +303,14 @@ export interface CreateTenantInput {
   seedStarterCatalog?: boolean;
   inviteAdminEmail?: string;
   inviteAdminName?: string;
+  generateInitialCode?: boolean;
+  accessCodeMaxUses?: number;
 }
 
 export async function createTenantWorkspace(
   user: User,
   input: CreateTenantInput
-): Promise<Tenant> {
+): Promise<Tenant & { initialAccessCode?: string }> {
   const cleanSlug = sanitizeSlug(input.slug || input.name) || `commerce-${Date.now().toString(36)}`;
   const tenantId = sanitizeId('com', cleanSlug);
   const path = `tenants/${tenantId}`;
@@ -386,6 +391,28 @@ export async function createTenantWorkspace(
     });
   }
 
+  let initialAccessCode: string | undefined;
+  if (input.generateInitialCode !== false) {
+    initialAccessCode = generateAccessCode();
+    const maxUses = Math.min(100, Math.max(1, input.accessCodeMaxUses || 5));
+    batch.set(doc(db, 'access_codes', initialAccessCode), {
+      code: initialAccessCode,
+      tenantId,
+      tenantName: tenantDoc.name.slice(0, 120),
+      tenantSlug: tenantDoc.slug.slice(0, 48),
+      tenantOwnerUid: user.uid,
+      role: 'admin' as TenantRole,
+      label: 'Code Principal Commerce',
+      status: 'active',
+      maxUses,
+      usesCount: 0,
+      createdByUid: user.uid,
+      lastUsedByUid: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
   const logId = sanitizeId('log', 'create');
   batch.set(doc(db, `tenants/${tenantId}/audit_logs`, logId), {
     logId,
@@ -408,6 +435,7 @@ export async function createTenantWorkspace(
     }
     return {
       ...tenantDoc,
+      initialAccessCode,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -1253,6 +1281,225 @@ export async function commitOnlineSale(input: CheckoutInput): Promise<Sale> {
     return {
       ...salePayload,
       createdAt: localCreatedAt,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// ------------------------------------------------------------------
+// Commerce Access Codes (Admin-Issued Onboarding & Login Codes)
+// ------------------------------------------------------------------
+export function subscribeAllAccessCodesForPlatformAdmin(
+  onData: (codes: TenantAccessCode[]) => void
+): () => void {
+  const path = 'access_codes';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as TenantAccessCode));
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribeTenantAccessCodesByCreator(
+  tenantId: string,
+  uid: string,
+  onData: (codes: TenantAccessCode[]) => void
+): () => void {
+  const path = 'access_codes';
+  const q = query(collection(db, path), where('createdByUid', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as TenantAccessCode)
+        .filter((c) => c.tenantId === tenantId);
+      onData(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function createTenantAccessCode(
+  tenant: Tenant,
+  createdBy: User,
+  options?: {
+    role?: TenantRole;
+    label?: string;
+    maxUses?: number;
+  }
+): Promise<TenantAccessCode> {
+  const code = generateAccessCode();
+  const path = `access_codes/${code}`;
+  const role: TenantRole = options?.role || 'admin';
+  const label = (options?.label || 'Code Accès Commerce').trim().slice(0, 80) || 'Code Accès Commerce';
+  const maxUses = Math.min(100, Math.max(1, Math.round(options?.maxUses || 5)));
+
+  const payload = {
+    code,
+    tenantId: tenant.tenantId,
+    tenantName: tenant.name.slice(0, 120),
+    tenantSlug: tenant.slug.slice(0, 48),
+    tenantOwnerUid: tenant.ownerUid,
+    role,
+    label,
+    status: 'active' as const,
+    maxUses,
+    usesCount: 0,
+    createdByUid: createdBy.uid,
+    lastUsedByUid: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'access_codes', code), payload);
+    const logId = sanitizeId('log', 'code');
+    batch.set(doc(db, `tenants/${tenant.tenantId}/audit_logs`, logId), {
+      logId,
+      tenantId: tenant.tenantId,
+      actorUid: createdBy.uid,
+      actorEmail: (createdBy.email || 'admin').slice(0, 180),
+      actorRole: 'admin',
+      action: 'ACCESS_CODE_CREATED',
+      targetType: 'access_code',
+      targetId: code,
+      details: `Génération code ${code} (${role}, max ${maxUses} utilisations)`.slice(0, 300),
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return {
+      ...payload,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function revokeTenantAccessCode(code: string): Promise<void> {
+  const normalized = normalizeAccessCode(code);
+  const path = `access_codes/${normalized}`;
+  try {
+    await updateDoc(doc(db, 'access_codes', normalized), {
+      status: 'revoked',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export interface ClaimAccessCodeResult {
+  tenantId: string;
+  tenantSlug: string;
+  tenantName: string;
+  role: TenantRole;
+  alreadyMember: boolean;
+}
+
+export async function claimTenantAccessCode(
+  user: User,
+  rawCode: string
+): Promise<ClaimAccessCodeResult> {
+  const code = normalizeAccessCode(rawCode);
+  if (code.length < 6) {
+    throw new Error('Code invalide. Saisissez le code complet fourni par l’administrateur (ex: DGS-7K9P-42MX).');
+  }
+
+  const path = `access_codes/${code}`;
+  let codeSnap;
+  try {
+    codeSnap = await getDoc(doc(db, 'access_codes', code));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!codeSnap.exists()) {
+    throw new Error('Code d’accès introuvable. Vérifiez la saisie auprès de l’administrateur DIGISOLIA.');
+  }
+
+  const codeData = codeSnap.data() as TenantAccessCode;
+  if (codeData.status === 'revoked') {
+    throw new Error('Ce code d’accès a été révoqué par l’administrateur.');
+  }
+  if (codeData.status === 'used' || codeData.usesCount >= codeData.maxUses) {
+    throw new Error('Ce code d’accès a déjà atteint sa limite maximale d’utilisations.');
+  }
+
+  // Check if user is already an active or suspended member of this commerce
+  const existingMemberSnap = await getDoc(
+    doc(db, `tenants/${codeData.tenantId}/members`, user.uid)
+  );
+  if (existingMemberSnap.exists()) {
+    const existingMember = existingMemberSnap.data() as TenantMember;
+    if (existingMember.status === 'suspended') {
+      throw new Error('Votre accès à ce commerce est actuellement suspendu.');
+    }
+    await updateUserActiveTenant(user.uid, codeData.tenantId, codeData.tenantSlug);
+    return {
+      tenantId: codeData.tenantId,
+      tenantSlug: codeData.tenantSlug,
+      tenantName: codeData.tenantName,
+      role: existingMember.role,
+      alreadyMember: true,
+    };
+  }
+
+  const nextUses = codeData.usesCount + 1;
+  const nextStatus = nextUses >= codeData.maxUses ? 'used' : 'active';
+  const memberData = {
+    uid: user.uid,
+    tenantId: codeData.tenantId,
+    tenantOwnerUid: codeData.tenantOwnerUid,
+    email: (user.email || '').slice(0, 180),
+    name: (user.displayName || user.email?.split('@')[0] || 'Commerçant').slice(0, 120),
+    role: codeData.role,
+    status: 'active' as const,
+    assignedRegisterId: 'reg_main',
+    inviteId: codeData.code,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'access_codes', codeData.code), {
+    usesCount: nextUses,
+    status: nextStatus,
+    lastUsedByUid: user.uid,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, `tenants/${codeData.tenantId}/members`, user.uid), memberData);
+  batch.set(doc(db, `users/${user.uid}/memberships`, codeData.tenantId), memberData);
+
+  const logId = sanitizeId('log', 'join');
+  batch.set(doc(db, `tenants/${codeData.tenantId}/audit_logs`, logId), {
+    logId,
+    tenantId: codeData.tenantId,
+    actorUid: user.uid,
+    actorEmail: (user.email || 'utilisateur').slice(0, 180),
+    actorRole: codeData.role,
+    action: 'ACCESS_CODE_CLAIMED',
+    targetType: 'access_code',
+    targetId: codeData.code,
+    details: `Connexion par code ${codeData.code} (${codeData.role})`.slice(0, 300),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    await updateUserActiveTenant(user.uid, codeData.tenantId, codeData.tenantSlug);
+    return {
+      tenantId: codeData.tenantId,
+      tenantSlug: codeData.tenantSlug,
+      tenantName: codeData.tenantName,
+      role: codeData.role,
+      alreadyMember: false,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
