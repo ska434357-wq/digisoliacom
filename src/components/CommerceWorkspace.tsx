@@ -124,6 +124,7 @@ import {
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { signOutUser } from '../lib/firebase';
 import { AccountingModule } from './AccountingModule';
+import { DashboardView } from './DashboardView';
 import { InventoryModule } from './InventoryModule';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ReceiptModal } from './ReceiptModal';
@@ -1045,328 +1046,31 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
           {/* 1. DASHBOARD */}
           {tab === 'dashboard' && (
-            <div className="space-y-8">
-              <div className="flex flex-wrap items-end justify-between gap-4">
-                <div>
-                  <h1 className="text-2xl font-display font-bold text-slate-900">
-                    Tableau de bord · {tenant.name}
-                  </h1>
-                  <p className="mt-1 text-sm text-slate-600">
-                    {tenant.city} · Fuseau {tenant.timezone} · Échéance licence {tenant.subscriptionEndAt}
-                  </p>
-                </div>
-                {perms.pos && (
-                  <button
-                    type="button"
-                    onClick={() => setTab('pos')}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
-                  >
-                    <ShoppingCart className="w-4 h-4" />
-                    Ouvrir la caisse
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-                <div className="bg-white border border-slate-200 rounded-xl p-5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-500">
-                      Chiffre d’affaires total
-                    </span>
-                    <span className="w-8 h-8 rounded-lg bg-teal-50 text-teal-700 flex items-center justify-center">
-                      <BarChart3 className="w-4 h-4" />
-                    </span>
-                  </div>
-                  <div className="mt-2 text-2xl font-display font-bold text-slate-900 tabular-nums">
-                    {formatXof(dashboardStats.totalRevenue)}
-                  </div>
-                  <div className="mt-1 text-xs text-slate-500 tabular-nums">
-                    {allCombinedSales.length} vente(s) enregistrée(s)
-                  </div>
-                </div>
-
-                <div className="bg-white border border-slate-200 rounded-xl p-5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-500">Ventes du jour</span>
-                    <span className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
-                      <Receipt className="w-4 h-4" />
-                    </span>
-                  </div>
-                  <div className="mt-2 text-2xl font-display font-bold text-slate-900 tabular-nums">
-                    {formatXof(dashboardStats.todayRevenue)}
-                  </div>
-                  <div className="mt-1 text-xs text-emerald-700 tabular-nums">
-                    {dashboardStats.todayCount} ticket(s) aujourd’hui
-                  </div>
-                </div>
-
-                <div className="bg-white border border-slate-200 rounded-xl p-5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-500">Panier moyen</span>
-                    <span className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center">
-                      <ShoppingCart className="w-4 h-4" />
-                    </span>
-                  </div>
-                  <div className="mt-2 text-2xl font-display font-bold text-slate-900 tabular-nums">
-                    {formatXof(dashboardStats.avgBasket)}
-                  </div>
-                  <div className="mt-1 text-xs text-slate-500">Calculé en temps réel</div>
-                </div>
-
-                <div className="bg-white border border-slate-200 rounded-xl p-5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-500">
-                      Alertes stock faible
-                    </span>
-                    <span className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center">
-                      <AlertTriangle className="w-4 h-4" />
-                    </span>
-                  </div>
-                  <div className="mt-2 text-2xl font-display font-bold text-slate-900 tabular-nums">
-                    {lowStockProducts.length}
-                  </div>
-                  <div className="mt-1 text-xs text-amber-700 tabular-nums">
-                    Sur {products.length} référence(s) actives
-                  </div>
-                </div>
-              </div>
-
-              {/* 7-day SVG Revenue Chart + Low Stock Quick Restock */}
-              <div className="grid lg:grid-cols-12 gap-6">
-                <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
-                  <div className="flex items-center justify-between gap-3 mb-4">
-                    <div>
-                      <h2 className="text-sm font-semibold text-slate-900">
-                        Activité des 7 derniers jours
-                      </h2>
-                      <p className="text-xs text-slate-500">
-                        Chiffre d’affaires quotidien consolidé (Cloud + file locale)
-                      </p>
-                    </div>
-                    <span className="text-xs font-mono font-semibold text-teal-700 tabular-nums">
-                      {formatXof(last7DaysSales.reduce((acc, d) => acc + d.totalXof, 0))}
-                    </span>
-                  </div>
-
-                  {(() => {
-                    const maxVal = Math.max(...last7DaysSales.map((d) => d.totalXof), 1);
-                    return (
-                      <div className="grid grid-cols-7 gap-1.5 sm:gap-3 items-end h-44 pt-4">
-                        {last7DaysSales.map((d) => {
-                          const heightPct = d.totalXof > 0 ? Math.max(8, Math.round((d.totalXof / maxVal) * 100)) : 4;
-                          return (
-                            <div
-                              key={d.key}
-                              title={`${d.label} : ${formatXof(d.totalXof)} (${d.count} vente(s))`}
-                              className="flex flex-col items-center justify-end h-full gap-1.5 group"
-                            >
-                              <span className="text-[10px] font-mono text-slate-500 tabular-nums opacity-0 group-hover:opacity-100 transition-opacity">
-                                {d.totalXof > 0 ? `${Math.round(d.totalXof / 1000)}k` : '0'}
-                              </span>
-                              <div className="w-full flex-1 flex items-end">
-                                <div
-                                  className={`w-full rounded-t-md transition-all ${
-                                    d.totalXof > 0
-                                      ? 'bg-teal-700 group-hover:bg-teal-600'
-                                      : 'bg-slate-100'
-                                  }`}
-                                  style={{ height: `${heightPct}%` }}
-                                />
-                              </div>
-                              <span className="text-[11px] text-slate-600 font-medium capitalize truncate max-w-full">
-                                {d.label}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between gap-2 mb-3">
-                      <h2 className="text-sm font-semibold text-slate-900">
-                        Alertes stock critique
-                      </h2>
-                      {perms.stock && (
-                        <button
-                          type="button"
-                          onClick={() => setTab('stock')}
-                          className="text-xs font-semibold text-teal-700 hover:text-teal-800 cursor-pointer"
-                        >
-                          Gérer les stocks
-                        </button>
-                      )}
-                    </div>
-
-                    {lowStockProducts.length > 0 ? (
-                      <div className="divide-y divide-slate-100">
-                        {lowStockProducts.slice(0, 5).map((p) => (
-                          <div
-                            key={p.productId}
-                            className="py-2.5 flex items-center justify-between gap-3"
-                          >
-                            <div className="min-w-0">
-                              <div className="text-xs font-semibold text-slate-900 truncate">
-                                {p.name}
-                              </div>
-                              <div className="text-[11px] font-mono text-amber-700 tabular-nums">
-                                Stock {p.stockQuantity} · Seuil {p.minStockAlert}
-                              </div>
-                            </div>
-                            {perms.stock && (
-                              <button
-                                type="button"
-                                disabled={isTenantSuspended}
-                                onClick={() => {
-                                  setStockTarget(p);
-                                  setStockType('in');
-                                  setStockQty(10);
-                                  setStockReason('Réapprovisionnement rapide');
-                                }}
-                                className="px-2.5 py-1 text-[11px] font-semibold text-teal-700 border border-teal-200 bg-teal-50/50 rounded-md hover:bg-teal-100 cursor-pointer shrink-0 disabled:opacity-50"
-                              >
-                                + Réappro
-                              </button>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="py-10 text-center text-xs text-slate-500">
-                        Tous les produits actifs sont au-dessus de leur seuil d’alerte.
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid lg:grid-cols-12 gap-6">
-                <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
-                  <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-                    <h2 className="text-sm font-semibold text-slate-900">Dernières ventes</h2>
-                    {perms.sales && (
-                      <button
-                        type="button"
-                        onClick={() => setTab('sales')}
-                        className="text-xs font-semibold text-teal-700 hover:text-teal-800 cursor-pointer"
-                      >
-                        Tout consulter
-                      </button>
-                    )}
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                      <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
-                        <tr>
-                          <th className="py-2.5 px-4 font-medium">Ticket</th>
-                          <th className="py-2.5 px-4 font-medium">Moyen</th>
-                          <th className="py-2.5 px-4 font-medium">Synchro</th>
-                          <th className="py-2.5 px-4 font-medium text-right">Montant</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {allCombinedSales.slice(0, 6).map((s) => (
-                          <tr key={s.clientTxId} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-4 font-mono text-xs text-slate-700">
-                              {s.clientTxId.slice(0, 14)}
-                            </td>
-                            <td className="py-2.5 px-4 text-xs text-slate-600">
-                              {PAYMENT_METHOD_LABELS[s.paymentMethod]}
-                            </td>
-                            <td className="py-2.5 px-4 text-xs">
-                              <span
-                                className={
-                                  s.syncOrigin === 'offline_queue'
-                                    ? 'text-amber-700 font-medium'
-                                    : 'text-emerald-700 font-medium'
-                                }
-                              >
-                                {s.syncOrigin === 'offline_queue' ? 'Hors-ligne' : 'Cloud'}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
-                              {formatXof(s.totalXof)}
-                            </td>
-                          </tr>
-                        ))}
-                        {allCombinedSales.length === 0 && (
-                          <tr>
-                            <td colSpan={4} className="py-8 text-center text-sm text-slate-500">
-                              Aucune vente enregistrée. Lancez la caisse pour encaisser votre premier
-                              ticket.
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                  <h2 className="text-sm font-semibold text-slate-900">
-                    Répartition par mode de paiement
-                  </h2>
-                  <div className="space-y-3">
-                    {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((method) => {
-                      const val = dashboardStats.byMethod[method] || 0;
-                      const pct =
-                        dashboardStats.totalRevenue > 0
-                          ? Math.round((val / dashboardStats.totalRevenue) * 100)
-                          : 0;
-                      return (
-                        <div key={method} className="space-y-1">
-                          <div className="flex justify-between text-xs">
-                            <span className="text-slate-700 font-medium">
-                              {PAYMENT_METHOD_LABELS[method]}
-                            </span>
-                            <span className="font-mono text-slate-900 tabular-nums">
-                              {formatXof(val)} · {pct}%
-                            </span>
-                          </div>
-                          <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                            <div
-                              className="h-full bg-teal-700"
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div className="pt-4 border-t border-slate-200">
-                    <h3 className="text-xs font-semibold text-slate-700 mb-2">
-                      Caisses actives ({registers.length})
-                    </h3>
-                    <div className="space-y-2">
-                      {registers.map((r) => (
-                        <div
-                          key={r.registerId}
-                          className="flex items-center justify-between text-xs py-1.5 border-b border-slate-100 last:border-0"
-                        >
-                          <span className="font-medium text-slate-800">
-                            {r.name} ({r.code})
-                          </span>
-                          <span className="font-mono tabular-nums text-slate-900">
-                            {formatXof(r.currentBalanceXof)} ·{' '}
-                            <span
-                              className={
-                                r.status === 'open' ? 'text-emerald-700' : 'text-slate-500'
-                              }
-                            >
-                              {r.status === 'open' ? 'Ouverte' : 'Fermée'}
-                            </span>
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <DashboardView
+              tenant={tenant}
+              perms={{
+                pos: perms.pos,
+                stock: perms.stock,
+                sales: perms.sales,
+                accounting: perms.accounting,
+              }}
+              isTenantSuspended={isTenantSuspended}
+              products={products}
+              lowStockProducts={lowStockProducts}
+              registers={registers}
+              allCombinedSales={allCombinedSales}
+              accountingEntries={accountingEntries}
+              offlinePendingCount={offlineQueue.length}
+              dashboardStats={dashboardStats}
+              last7DaysSales={last7DaysSales}
+              onOpenTab={(nextTab) => setTab(nextTab)}
+              onQuickRestock={(p) => {
+                setStockTarget(p);
+                setStockType('in');
+                setStockQty(10);
+                setStockReason('Réapprovisionnement rapide');
+              }}
+            />
           )}
 
           {/* 2. POS CAISSE */}
