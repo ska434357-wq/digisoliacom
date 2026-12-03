@@ -1,0 +1,465 @@
+import { PAYMENT_METHOD_LABELS, Sale, Tenant } from '../types/digisolia';
+
+export type ThermalPaperWidth = '58mm' | '80mm';
+
+export interface BluetoothPrinterStatus {
+  supported: boolean;
+  connected: boolean;
+  deviceName: string | null;
+  paperWidth: ThermalPaperWidth;
+  busy: boolean;
+  lastError: string | null;
+}
+
+interface WebBluetoothCharacteristic {
+  properties: {
+    write?: boolean;
+    writeWithoutResponse?: boolean;
+  };
+  writeValueWithResponse?: (value: BufferSource) => Promise<void>;
+  writeValueWithoutResponse?: (value: BufferSource) => Promise<void>;
+  writeValue?: (value: BufferSource) => Promise<void>;
+}
+
+interface WebBluetoothService {
+  getCharacteristics: () => Promise<WebBluetoothCharacteristic[]>;
+}
+
+interface WebBluetoothGattServer {
+  connected: boolean;
+  connect: () => Promise<WebBluetoothGattServer>;
+  disconnect: () => void;
+  getPrimaryServices: () => Promise<WebBluetoothService[]>;
+}
+
+interface WebBluetoothDevice {
+  id: string;
+  name?: string;
+  gatt?: WebBluetoothGattServer;
+  addEventListener: (event: string, listener: () => void) => void;
+}
+
+interface WebBluetoothNavigator {
+  bluetooth?: {
+    requestDevice: (options: {
+      acceptAllDevices?: boolean;
+      optionalServices?: string[];
+    }) => Promise<WebBluetoothDevice>;
+  };
+}
+
+const KNOWN_THERMAL_PRINTER_SERVICES = [
+  '000018f0-0000-1000-8000-00805f9b34fb',
+  '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+  '0000ae30-0000-1000-8000-00805f9b34fb',
+  '0000ffe0-0000-1000-8000-00805f9b34fb',
+  'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+  '0000ff00-0000-1000-8000-00805f9b34fb',
+];
+
+const STORAGE_PAPER_KEY = 'digisolia_bt_paper_width';
+const STORAGE_DEVICE_NAME_KEY = 'digisolia_bt_last_device';
+
+function loadSavedPaperWidth(): ThermalPaperWidth {
+  try {
+    const val = localStorage.getItem(STORAGE_PAPER_KEY);
+    return val === '58mm' ? '58mm' : '80mm';
+  } catch {
+    return '80mm';
+  }
+}
+
+export function isWebBluetoothSupported(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator as unknown as WebBluetoothNavigator;
+  return Boolean(nav.bluetooth && typeof nav.bluetooth.requestDevice === 'function');
+}
+
+let connectedDevice: WebBluetoothDevice | null = null;
+let writableCharacteristic: WebBluetoothCharacteristic | null = null;
+
+let currentStatus: BluetoothPrinterStatus = {
+  supported: isWebBluetoothSupported(),
+  connected: false,
+  deviceName: null,
+  paperWidth: loadSavedPaperWidth(),
+  busy: false,
+  lastError: null,
+};
+
+const listeners = new Set<(state: BluetoothPrinterStatus) => void>();
+
+function notifyListeners() {
+  const snapshot = { ...currentStatus };
+  listeners.forEach((cb) => cb(snapshot));
+}
+
+function updateStatus(patch: Partial<BluetoothPrinterStatus>) {
+  currentStatus = { ...currentStatus, ...patch };
+  notifyListeners();
+}
+
+export function getBluetoothPrinterStatus(): BluetoothPrinterStatus {
+  return { ...currentStatus };
+}
+
+export function subscribeBluetoothPrinter(
+  cb: (state: BluetoothPrinterStatus) => void
+): () => void {
+  listeners.add(cb);
+  cb({ ...currentStatus });
+  return () => {
+    listeners.delete(cb);
+  };
+}
+
+export function setBluetoothPaperWidth(width: ThermalPaperWidth): void {
+  try {
+    localStorage.setItem(STORAGE_PAPER_KEY, width);
+  } catch {
+    // ignore storage errors
+  }
+  updateStatus({ paperWidth: width });
+}
+
+export function getLastPairedPrinterName(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_DEVICE_NAME_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function transliterateForThermalPrinter(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[’‘]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[×]/g, 'x')
+    .replace(/[→]/g, '->')
+    .replace(/[·•]/g, '-')
+    .replace(/[^\x20-\x7E\n]/g, ' ');
+}
+
+function formatXofPlain(amount: number): string {
+  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+  const grouped = Math.abs(safe)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  return `${safe < 0 ? '-' : ''}${grouped} FCFA`;
+}
+
+function padPair(left: string, right: string, lineChars: number): string {
+  const l = transliterateForThermalPrinter(left).trim();
+  const r = transliterateForThermalPrinter(right).trim();
+  if (l.length + r.length + 1 <= lineChars) {
+    return `${l}${' '.repeat(lineChars - l.length - r.length)}${r}`;
+  }
+  const maxLeft = Math.max(4, lineChars - r.length - 1);
+  return `${l.slice(0, maxLeft)} ${r}`;
+}
+
+function wrapTextLines(text: string, lineChars: number): string[] {
+  const clean = transliterateForThermalPrinter(text).trim();
+  if (!clean) return [];
+  const words = clean.split(/\s+/);
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    if (!current) {
+      current = word.slice(0, lineChars);
+    } else if (current.length + 1 + word.length <= lineChars) {
+      current = `${current} ${word}`;
+    } else {
+      lines.push(current);
+      current = word.slice(0, lineChars);
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+export function buildEscPosReceiptPayload(
+  sale: Sale,
+  tenant: Tenant,
+  paperWidth: ThermalPaperWidth = currentStatus.paperWidth
+): Uint8Array {
+  const cols = paperWidth === '58mm' ? 32 : 48;
+  const sep = '-'.repeat(cols);
+  const dblSep = '='.repeat(cols);
+  const encoder = new TextEncoder();
+  const chunks: number[] = [];
+
+  const pushBytes = (bytes: number[]) => {
+    for (const b of bytes) chunks.push(b);
+  };
+  const pushText = (text: string) => {
+    const encoded = encoder.encode(`${transliterateForThermalPrinter(text)}\n`);
+    for (const b of encoded) chunks.push(b);
+  };
+
+  // ESC @ - Initialize printer
+  pushBytes([0x1b, 0x40]);
+  // Align center + Double height/width + Bold for store title
+  pushBytes([0x1b, 0x61, 0x01, 0x1b, 0x45, 0x01, 0x1d, 0x21, 0x11]);
+  pushText(tenant.name.toUpperCase().slice(0, cols));
+  // Normal size + Bold off
+  pushBytes([0x1d, 0x21, 0x00, 0x1b, 0x45, 0x00]);
+  pushText(`${tenant.slug}.digisolia.com`);
+  if (tenant.city || tenant.phone) {
+    pushText([tenant.city, tenant.phone].filter(Boolean).join(' - '));
+  }
+  pushText(sep);
+
+  // Left align metadata
+  pushBytes([0x1b, 0x61, 0x00]);
+  const dateDisplay = new Date(sale.localCreatedAt).toLocaleString('fr-FR', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  });
+  pushText(padPair('Ticket:', sale.clientTxId.slice(0, 18), cols));
+  pushText(padPair('Date:', dateDisplay, cols));
+  pushText(padPair('Caissier:', sale.cashierName.slice(0, 20), cols));
+  pushText(padPair('Client:', (sale.customerName || 'Client comptoir').slice(0, 20), cols));
+  pushText(sep);
+
+  // Line items
+  for (const item of sale.items) {
+    for (const nameLine of wrapTextLines(item.name, cols)) {
+      pushText(nameLine);
+    }
+    pushText(
+      padPair(
+        `  ${item.quantity} x ${formatXofPlain(item.unitPriceXof)}`,
+        formatXofPlain(item.lineTotalXof),
+        cols
+      )
+    );
+  }
+  pushText(sep);
+
+  // Totals
+  pushText(padPair('Sous-total', formatXofPlain(sale.subtotalXof), cols));
+  if (sale.discountXof > 0) {
+    pushText(padPair('Remise', `-${formatXofPlain(sale.discountXof)}`, cols));
+  }
+  pushText(dblSep);
+  pushBytes([0x1b, 0x45, 0x01, 0x1d, 0x21, 0x01]);
+  pushText(padPair('TOTAL', formatXofPlain(sale.totalXof), cols));
+  pushBytes([0x1d, 0x21, 0x00, 0x1b, 0x45, 0x00]);
+  pushText(dblSep);
+
+  // Payment breakdown
+  pushText(padPair('Mode:', PAYMENT_METHOD_LABELS[sale.paymentMethod], cols));
+  if (sale.paymentReference) {
+    pushText(padPair('Ref.:', sale.paymentReference, cols));
+  }
+  pushText(padPair('Recu:', formatXofPlain(sale.amountTenderedXof), cols));
+  pushText(padPair('Monnaie:', formatXofPlain(sale.changeXof), cols));
+  pushText(sep);
+
+  // Footer
+  pushBytes([0x1b, 0x61, 0x01]);
+  pushText('Merci de votre visite');
+  pushText('Propulse par DIGISOLIA CLOUD');
+  pushBytes([0x1b, 0x64, 0x04]); // Feed 4 lines
+  pushBytes([0x1d, 0x56, 0x42, 0x00]); // Partial cut
+
+  return new Uint8Array(chunks);
+}
+
+export function buildEscPosTestPayload(
+  tenant: Tenant,
+  paperWidth: ThermalPaperWidth = currentStatus.paperWidth
+): Uint8Array {
+  const cols = paperWidth === '58mm' ? 32 : 48;
+  const encoder = new TextEncoder();
+  const chunks: number[] = [];
+  const pushBytes = (bytes: number[]) => {
+    for (const b of bytes) chunks.push(b);
+  };
+  const pushText = (text: string) => {
+    const encoded = encoder.encode(`${transliterateForThermalPrinter(text)}\n`);
+    for (const b of encoded) chunks.push(b);
+  };
+
+  pushBytes([0x1b, 0x40]);
+  pushBytes([0x1b, 0x61, 0x01, 0x1b, 0x45, 0x01]);
+  pushText('TEST IMPRESSION BLUETOOTH');
+  pushBytes([0x1b, 0x45, 0x00]);
+  pushText(tenant.name);
+  pushText(`${tenant.slug}.digisolia.com`);
+  pushText('-'.repeat(cols));
+  pushBytes([0x1b, 0x61, 0x00]);
+  pushText(padPair('Largeur papier:', paperWidth, cols));
+  pushText(padPair('Protocole:', 'ESC/POS BLE', cols));
+  pushText(
+    padPair(
+      'Date:',
+      new Date().toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }),
+      cols
+    )
+  );
+  pushText('-'.repeat(cols));
+  pushBytes([0x1b, 0x61, 0x01]);
+  pushText('Connexion imprimante OK');
+  pushBytes([0x1b, 0x64, 0x04]);
+  pushBytes([0x1d, 0x56, 0x42, 0x00]);
+  return new Uint8Array(chunks);
+}
+
+async function writeBlePayloadInChunks(
+  char: WebBluetoothCharacteristic,
+  payload: Uint8Array
+): Promise<void> {
+  const chunkSize = 20;
+  for (let offset = 0; offset < payload.length; offset += chunkSize) {
+    const slice = payload.slice(offset, offset + chunkSize);
+    if (char.properties.writeWithoutResponse && char.writeValueWithoutResponse) {
+      await char.writeValueWithoutResponse(slice);
+    } else if (char.writeValueWithResponse) {
+      await char.writeValueWithResponse(slice);
+    } else if (char.writeValue) {
+      await char.writeValue(slice);
+    } else {
+      throw new Error('Caractéristique GATT non inscriptible sur cette imprimante.');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 18));
+  }
+}
+
+export async function connectBluetoothPrinter(): Promise<BluetoothPrinterStatus> {
+  if (!isWebBluetoothSupported()) {
+    const msg =
+      'Web Bluetooth n’est pas disponible sur ce navigateur (utilisez Chrome / Edge sur Android, Windows ou macOS en HTTPS).';
+    updateStatus({ supported: false, lastError: msg });
+    throw new Error(msg);
+  }
+
+  updateStatus({ busy: true, lastError: null });
+  try {
+    const nav = navigator as unknown as WebBluetoothNavigator;
+    const device = await nav.bluetooth!.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: KNOWN_THERMAL_PRINTER_SERVICES,
+    });
+
+    if (!device.gatt) {
+      throw new Error('Cet appareil Bluetooth ne prend pas en charge GATT (BLE).');
+    }
+
+    const server = await device.gatt.connect();
+    const services = await server.getPrimaryServices();
+    let foundChar: WebBluetoothCharacteristic | null = null;
+
+    for (const service of services) {
+      const chars = await service.getCharacteristics();
+      const candidate = chars.find(
+        (c) => c.properties.writeWithoutResponse || c.properties.write
+      );
+      if (candidate) {
+        foundChar = candidate;
+        break;
+      }
+    }
+
+    if (!foundChar) {
+      server.disconnect();
+      throw new Error(
+        'Aucun canal d’impression ESC/POS détecté sur cet appareil Bluetooth.'
+      );
+    }
+
+    connectedDevice = device;
+    writableCharacteristic = foundChar;
+
+    device.addEventListener('gattserverdisconnected', () => {
+      writableCharacteristic = null;
+      updateStatus({
+        connected: false,
+        lastError: 'Imprimante Bluetooth déconnectée.',
+      });
+    });
+
+    const deviceName = device.name || 'Imprimante thermique BLE';
+    try {
+      localStorage.setItem(STORAGE_DEVICE_NAME_KEY, deviceName);
+    } catch {
+      // ignore storage errors
+    }
+
+    updateStatus({
+      connected: true,
+      deviceName,
+      busy: false,
+      lastError: null,
+    });
+    return getBluetoothPrinterStatus();
+  } catch (error) {
+    const message =
+      error instanceof Error && error.name === 'NotFoundError'
+        ? 'Sélection d’imprimante annulée.'
+        : error instanceof Error
+        ? error.message
+        : 'Impossible de se connecter à l’imprimante Bluetooth.';
+    updateStatus({ busy: false, lastError: message });
+    throw new Error(message);
+  }
+}
+
+export function disconnectBluetoothPrinter(): void {
+  try {
+    if (connectedDevice?.gatt?.connected) {
+      connectedDevice.gatt.disconnect();
+    }
+  } catch {
+    // ignore
+  }
+  connectedDevice = null;
+  writableCharacteristic = null;
+  updateStatus({
+    connected: false,
+    deviceName: null,
+    lastError: null,
+  });
+}
+
+async function ensureConnectedAndWrite(payload: Uint8Array): Promise<void> {
+  if (!connectedDevice || !writableCharacteristic || !connectedDevice.gatt?.connected) {
+    await connectBluetoothPrinter();
+  }
+  if (!writableCharacteristic) {
+    throw new Error('Aucune imprimante Bluetooth connectée.');
+  }
+
+  updateStatus({ busy: true, lastError: null });
+  try {
+    await writeBlePayloadInChunks(writableCharacteristic, payload);
+    updateStatus({ busy: false, lastError: null });
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Échec d’envoi du ticket vers l’imprimante Bluetooth.';
+    updateStatus({ busy: false, lastError: message });
+    throw new Error(message);
+  }
+}
+
+export async function printSaleViaBluetooth(
+  sale: Sale,
+  tenant: Tenant,
+  paperWidth: ThermalPaperWidth = currentStatus.paperWidth
+): Promise<void> {
+  const payload = buildEscPosReceiptPayload(sale, tenant, paperWidth);
+  await ensureConnectedAndWrite(payload);
+}
+
+export async function printTestTicketViaBluetooth(
+  tenant: Tenant,
+  paperWidth: ThermalPaperWidth = currentStatus.paperWidth
+): Promise<void> {
+  const payload = buildEscPosTestPayload(tenant, paperWidth);
+  await ensureConnectedAndWrite(payload);
+}

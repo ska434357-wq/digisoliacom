@@ -1,7 +1,16 @@
-import React from 'react';
-import { Printer, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Bluetooth, CheckCircle2, Printer, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { PAYMENT_METHOD_LABELS, Sale, Tenant, formatXof } from '../types/digisolia';
+import {
+  BluetoothPrinterStatus,
+  ThermalPaperWidth,
+  connectBluetoothPrinter,
+  getBluetoothPrinterStatus,
+  printSaleViaBluetooth,
+  setBluetoothPaperWidth,
+  subscribeBluetoothPrinter,
+} from '../lib/bluetoothPrinter';
 
 interface ReceiptModalProps {
   sale: Sale;
@@ -10,10 +19,54 @@ interface ReceiptModalProps {
 }
 
 export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, tenant, onClose }) => {
+  const [btStatus, setBtStatus] = useState<BluetoothPrinterStatus>(() =>
+    getBluetoothPrinterStatus()
+  );
+  const [btMessage, setBtMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    return subscribeBluetoothPrinter(setBtStatus);
+  }, []);
+
   const dateDisplay = new Date(sale.localCreatedAt).toLocaleString('fr-FR', {
     dateStyle: 'short',
     timeStyle: 'short',
   });
+
+  const handleBluetoothPrint = async () => {
+    setBtMessage(null);
+    try {
+      await printSaleViaBluetooth(sale, tenant, btStatus.paperWidth);
+      setBtMessage({
+        type: 'ok',
+        text: `Ticket envoyé vers ${btStatus.deviceName || 'l’imprimante Bluetooth'} (${btStatus.paperWidth}).`,
+      });
+    } catch (error) {
+      setBtMessage({
+        type: 'err',
+        text:
+          error instanceof Error
+            ? error.message
+            : 'Échec de l’impression Bluetooth.',
+      });
+    }
+  };
+
+  const handleConnectOnly = async () => {
+    setBtMessage(null);
+    try {
+      const next = await connectBluetoothPrinter();
+      setBtMessage({
+        type: 'ok',
+        text: `Imprimante connectée : ${next.deviceName || 'Périphérique BLE'}.`,
+      });
+    } catch (error) {
+      setBtMessage({
+        type: 'err',
+        text: error instanceof Error ? error.message : 'Connexion Bluetooth annulée.',
+      });
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4">
@@ -24,7 +77,16 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, tenant, onClos
         className="bg-white border border-slate-200 rounded-xl w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden"
       >
         <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-slate-200 shrink-0">
-          <h3 className="text-base font-semibold text-slate-900">Ticket de caisse</h3>
+          <div className="min-w-0">
+            <h3 className="text-base font-semibold text-slate-900">Ticket de caisse</h3>
+            <p className="text-[11px] text-slate-500 truncate">
+              {btStatus.connected
+                ? `Bluetooth connecté · ${btStatus.deviceName}`
+                : btStatus.supported
+                ? 'Impression Bluetooth ESC/POS ou navigateur'
+                : 'Impression navigateur / PDF'}
+            </p>
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -35,10 +97,55 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, tenant, onClos
           </button>
         </div>
 
+        {/* Bluetooth toolbar */}
+        <div className="px-4 sm:px-5 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
+            {(['58mm', '80mm'] as ThermalPaperWidth[]).map((w) => (
+              <button
+                key={w}
+                type="button"
+                onClick={() => setBluetoothPaperWidth(w)}
+                className={`px-2.5 py-1 text-[11px] font-mono font-medium rounded-md transition-colors cursor-pointer ${
+                  btStatus.paperWidth === w
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {w}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            disabled={!btStatus.supported || btStatus.busy}
+            onClick={handleConnectOnly}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            <Bluetooth className="w-3.5 h-3.5 text-teal-700" />
+            {btStatus.connected ? 'Changer d’imprimante' : 'Appairer Bluetooth'}
+          </button>
+        </div>
+
+        {btMessage && (
+          <div
+            className={`px-4 py-2 text-xs border-b flex items-center gap-2 ${
+              btMessage.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            {btMessage.type === 'ok' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+            <span>{btMessage.text}</span>
+          </div>
+        )}
+
         <div className="p-4 sm:p-5 bg-slate-50 flex-1 overflow-y-auto">
           <div
             id="thermal-receipt-print"
-            className="bg-white border border-slate-200 rounded-lg p-4 sm:p-5 font-mono text-xs text-slate-900 mx-auto max-w-[320px]"
+            className={`bg-white border border-slate-200 rounded-lg p-4 sm:p-5 font-mono text-xs text-slate-900 mx-auto ${
+              btStatus.paperWidth === '58mm' ? 'max-w-[240px]' : 'max-w-[320px]'
+            }`}
           >
             <div className="text-center border-b border-dashed border-slate-300 pb-3">
               <div className="text-sm font-bold uppercase tracking-wide">{tenant.name}</div>
@@ -137,25 +244,33 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, tenant, onClos
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-3 px-4 sm:px-5 py-3.5 border-t border-slate-200 bg-white shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-2 px-4 sm:px-5 py-3.5 border-t border-slate-200 bg-white shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
           >
             Fermer
           </button>
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            Imprimer (80mm)
+            PDF / Système
+          </button>
+          <button
+            type="button"
+            disabled={!btStatus.supported || btStatus.busy}
+            onClick={handleBluetoothPrint}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-50 cursor-pointer"
+          >
+            <Bluetooth className="w-3.5 h-3.5" />
+            {btStatus.busy ? 'Envoi BLE...' : `Imprimer Bluetooth (${btStatus.paperWidth})`}
           </button>
         </div>
       </motion.div>
     </div>
   );
 };
-

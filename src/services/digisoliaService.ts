@@ -17,8 +17,12 @@ import {
 import { User } from 'firebase/auth';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
 import {
+  AccountingEntry,
+  AccountingEntryType,
   AuditLog,
   Customer,
+  InventoryCountItem,
+  InventorySession,
   PaymentMethod,
   Plan,
   Product,
@@ -1500,6 +1504,258 @@ export async function claimTenantAccessCode(
       tenantName: codeData.tenantName,
       role: codeData.role,
       alreadyMember: false,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// ------------------------------------------------------------------
+// Comptabilité simplifiée (Accounting Ledger)
+// ------------------------------------------------------------------
+export function subscribeTenantAccountingEntries(
+  tenantId: string,
+  onData: (entries: AccountingEntry[]) => void
+): () => void {
+  const path = `tenants/${tenantId}/accounting_entries`;
+  return onSnapshot(
+    query(collection(db, path), orderBy('createdAt', 'desc')),
+    (snap) => onData(snap.docs.map((d) => d.data() as AccountingEntry)),
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function createAccountingEntry(
+  tenantId: string,
+  user: User,
+  actorRole: TenantRole,
+  input: {
+    entryType: AccountingEntryType;
+    category: string;
+    label: string;
+    amountXof: number;
+    paymentMethod: PaymentMethod;
+    reference: string;
+    entryDate: string;
+  }
+): Promise<void> {
+  const entryId = sanitizeId('acc', input.entryType);
+  const path = `tenants/${tenantId}/accounting_entries/${entryId}`;
+  const amountXof = Math.max(1, Math.round(input.amountXof));
+  const actorName = (user.displayName || user.email?.split('@')[0] || 'Comptable').slice(0, 120);
+  const label = input.label.trim().slice(0, 160);
+  const category = input.category.trim().slice(0, 60) || 'Autre';
+  const reference = input.reference.trim().slice(0, 80);
+  const entryDate = (input.entryDate || new Date().toISOString().slice(0, 10)).slice(0, 20);
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, `tenants/${tenantId}/accounting_entries`, entryId), {
+    entryId,
+    tenantId,
+    entryType: input.entryType,
+    category,
+    label,
+    amountXof,
+    paymentMethod: input.paymentMethod,
+    reference,
+    entryDate,
+    actorUid: user.uid,
+    actorName,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  const logId = sanitizeId('log', 'acc');
+  batch.set(doc(db, `tenants/${tenantId}/audit_logs`, logId), {
+    logId,
+    tenantId,
+    actorUid: user.uid,
+    actorEmail: (user.email || 'utilisateur').slice(0, 180),
+    actorRole,
+    action: input.entryType === 'income' ? 'ACCOUNTING_INCOME_ADDED' : 'ACCOUNTING_EXPENSE_ADDED',
+    targetType: 'accounting_entry',
+    targetId: entryId,
+    details: `${category}: ${label} (${amountXof} XOF)`.slice(0, 300),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function removeAccountingEntry(
+  tenantId: string,
+  user: User,
+  actorRole: TenantRole,
+  entry: AccountingEntry
+): Promise<void> {
+  const path = `tenants/${tenantId}/accounting_entries/${entry.entryId}`;
+  const batch = writeBatch(db);
+  batch.delete(doc(db, `tenants/${tenantId}/accounting_entries`, entry.entryId));
+  const logId = sanitizeId('log', 'accdel');
+  batch.set(doc(db, `tenants/${tenantId}/audit_logs`, logId), {
+    logId,
+    tenantId,
+    actorUid: user.uid,
+    actorEmail: (user.email || 'utilisateur').slice(0, 180),
+    actorRole,
+    action: 'ACCOUNTING_ENTRY_DELETED',
+    targetType: 'accounting_entry',
+    targetId: entry.entryId,
+    details: `Suppression écriture ${entry.label} (${entry.amountXof} XOF)`.slice(0, 300),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ------------------------------------------------------------------
+// Inventaire physique (Réel vs Théorique)
+// ------------------------------------------------------------------
+export function subscribeTenantInventorySessions(
+  tenantId: string,
+  onData: (sessions: InventorySession[]) => void
+): () => void {
+  const path = `tenants/${tenantId}/inventory_sessions`;
+  return onSnapshot(
+    query(collection(db, path), orderBy('createdAt', 'desc')),
+    (snap) => onData(snap.docs.map((d) => d.data() as InventorySession)),
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function commitInventorySession(
+  tenantId: string,
+  user: User,
+  actorRole: TenantRole,
+  input: {
+    title: string;
+    notes: string;
+    appliedToStock: boolean;
+    items: InventoryCountItem[];
+  }
+): Promise<InventorySession> {
+  const cappedItems = input.items.slice(0, 200);
+  if (cappedItems.length === 0) {
+    throw new Error('Aucun article sélectionné pour cet inventaire.');
+  }
+
+  const sessionId = sanitizeId('inv', 'count');
+  const path = `tenants/${tenantId}/inventory_sessions/${sessionId}`;
+  const title = input.title.trim().slice(0, 120) || 'Inventaire physique';
+  const notes = input.notes.trim().slice(0, 300);
+  const actorName = (user.displayName || user.email?.split('@')[0] || 'Gestionnaire').slice(0, 120);
+
+  let theoreticalTotalQty = 0;
+  let realTotalQty = 0;
+  let varianceQty = 0;
+  let varianceValueXof = 0;
+  let discrepancyCount = 0;
+
+  const normalizedItems: InventoryCountItem[] = cappedItems.map((item) => {
+    const theoreticalQty = Math.max(0, Number(item.theoreticalQty) || 0);
+    const realQty = Math.max(0, Number(item.realQty) || 0);
+    const diff = realQty - theoreticalQty;
+    const unitCostXof = Math.max(0, Number(item.unitCostXof) || 0);
+    const valDiff = Math.round(diff * unitCostXof);
+
+    theoreticalTotalQty += theoreticalQty;
+    realTotalQty += realQty;
+    varianceQty += diff;
+    varianceValueXof += valDiff;
+    if (diff !== 0) discrepancyCount += 1;
+
+    return {
+      productId: item.productId.slice(0, 64),
+      name: item.name.slice(0, 120),
+      sku: item.sku.slice(0, 40),
+      unit: item.unit.slice(0, 24),
+      theoreticalQty,
+      realQty,
+      varianceQty: diff,
+      unitCostXof,
+      varianceValueXof: valDiff,
+    };
+  });
+
+  const sessionPayload = {
+    sessionId,
+    tenantId,
+    title,
+    notes,
+    totalProductsCount: normalizedItems.length,
+    discrepancyCount,
+    theoreticalTotalQty,
+    realTotalQty,
+    varianceQty,
+    varianceValueXof,
+    appliedToStock: input.appliedToStock,
+    items: normalizedItems,
+    actorUid: user.uid,
+    actorName,
+    createdAt: serverTimestamp(),
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, `tenants/${tenantId}/inventory_sessions`, sessionId), sessionPayload);
+
+  if (input.appliedToStock) {
+    const discrepancies = normalizedItems.filter((i) => i.varianceQty !== 0);
+    for (const item of discrepancies) {
+      batch.update(doc(db, `tenants/${tenantId}/products`, item.productId), {
+        stockQuantity: item.realQty,
+        updatedAt: serverTimestamp(),
+      });
+      const movId = sanitizeId('mov', item.sku || item.productId);
+      batch.set(doc(db, `tenants/${tenantId}/stock_movements`, movId), {
+        movementId: movId,
+        tenantId,
+        productId: item.productId,
+        productName: item.name,
+        type: 'adjustment',
+        quantityDelta: item.varianceQty,
+        previousStock: item.theoreticalQty,
+        newStock: item.realQty,
+        reason: `Inventaire ${title}: théorique ${item.theoreticalQty} -> réel ${item.realQty}`.slice(
+          0,
+          200
+        ),
+        actorUid: user.uid,
+        actorName,
+        createdAt: serverTimestamp(),
+      });
+    }
+  }
+
+  const logId = sanitizeId('log', 'inv');
+  batch.set(doc(db, `tenants/${tenantId}/audit_logs`, logId), {
+    logId,
+    tenantId,
+    actorUid: user.uid,
+    actorEmail: (user.email || 'utilisateur').slice(0, 180),
+    actorRole,
+    action: input.appliedToStock ? 'INVENTORY_RECONCILED' : 'INVENTORY_COUNT_SAVED',
+    targetType: 'inventory_session',
+    targetId: sessionId,
+    details: `${title} · ${normalizedItems.length} réf., ${discrepancyCount} écart(s), impact ${varianceValueXof} XOF`.slice(
+      0,
+      300
+    ),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return {
+      ...sessionPayload,
+      createdAt: new Date().toISOString(),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

@@ -394,6 +394,63 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAccountingEntry(data, tenantId, entryId) {
+      return data.keys().hasAll([
+          'entryId', 'tenantId', 'entryType', 'category', 'label',
+          'amountXof', 'paymentMethod', 'reference', 'entryDate',
+          'actorUid', 'actorName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'entryId', 'tenantId', 'entryType', 'category', 'label',
+          'amountXof', 'paymentMethod', 'reference', 'entryDate',
+          'actorUid', 'actorName', 'createdAt', 'updatedAt'
+        ])
+        && data.entryId == entryId
+        && data.tenantId == tenantId
+        && data.entryType in ['income', 'expense']
+        && isStr(data.category, 1, 60)
+        && isStr(data.label, 2, 160)
+        && data.amountXof is number && data.amountXof > 0
+        && data.paymentMethod in ['cash', 'orange_money', 'moov_money', 'wave', 'card']
+        && isStr(data.reference, 0, 80)
+        && isStr(data.entryDate, 4, 20)
+        && data.actorUid == request.auth.uid
+        && isStr(data.actorName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventorySession(data, tenantId, sessionId) {
+      return data.keys().hasAll([
+          'sessionId', 'tenantId', 'title', 'notes', 'totalProductsCount',
+          'discrepancyCount', 'theoreticalTotalQty', 'realTotalQty',
+          'varianceQty', 'varianceValueXof', 'appliedToStock', 'items',
+          'actorUid', 'actorName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId', 'tenantId', 'title', 'notes', 'totalProductsCount',
+          'discrepancyCount', 'theoreticalTotalQty', 'realTotalQty',
+          'varianceQty', 'varianceValueXof', 'appliedToStock', 'items',
+          'actorUid', 'actorName', 'createdAt'
+        ])
+        && data.sessionId == sessionId
+        && data.tenantId == tenantId
+        && isStr(data.title, 2, 120)
+        && isStr(data.notes, 0, 300)
+        && data.totalProductsCount is int && data.totalProductsCount >= 1 && data.totalProductsCount <= 200
+        && data.discrepancyCount is int && data.discrepancyCount >= 0 && data.discrepancyCount <= 200
+        && data.theoreticalTotalQty is number && data.theoreticalTotalQty >= 0
+        && data.realTotalQty is number && data.realTotalQty >= 0
+        && data.varianceQty is number
+        && data.varianceValueXof is number
+        && data.appliedToStock is bool
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 200
+        && data.items[0] is map
+        && data.actorUid == request.auth.uid
+        && isStr(data.actorName, 1, 120)
+        && data.createdAt is timestamp;
+    }
+
     function isValidAuditLog(data, tenantId, logId) {
       return data.keys().hasAll([
           'logId', 'tenantId', 'actorUid', 'actorEmail', 'actorRole',
@@ -860,6 +917,32 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && tenantActive(tenantId)
           && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'cashier']);
+        allow update, delete: if false;
+      }
+
+      match /accounting_entries/{entryId} {
+        allow get: if isValidId(tenantId) && isValidId(entryId) && hasTenantRole(tenantId, ['admin', 'manager', 'accountant']);
+        allow list: if hasTenantRole(tenantId, ['admin', 'manager', 'accountant']);
+        allow create: if isVerified() && isValidId(tenantId) && isValidId(entryId)
+          && isValidAccountingEntry(incoming(), tenantId, entryId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && tenantActive(tenantId)
+          && hasTenantRole(tenantId, ['admin', 'manager', 'accountant']);
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(tenantId) && isValidId(entryId)
+          && tenantActive(tenantId)
+          && hasTenantRole(tenantId, ['admin', 'manager', 'accountant']);
+      }
+
+      match /inventory_sessions/{sessionId} {
+        allow get: if isValidId(tenantId) && isValidId(sessionId) && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'accountant']);
+        allow list: if hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'accountant']);
+        allow create: if isVerified() && isValidId(tenantId) && isValidId(sessionId)
+          && isValidInventorySession(incoming(), tenantId, sessionId)
+          && incoming().createdAt == request.time
+          && tenantActive(tenantId)
+          && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager']);
         allow update, delete: if false;
       }
 

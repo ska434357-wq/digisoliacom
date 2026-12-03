@@ -4,9 +4,12 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   BarChart3,
+  Bluetooth,
   Boxes,
+  Calculator,
   Check,
   CheckCircle2,
+  ClipboardCheck,
   CloudUpload,
   Copy,
   CreditCard,
@@ -36,9 +39,11 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AccountingEntry,
   AuditLog,
   BURKINA_CITIES,
   Customer,
+  InventorySession,
   PAYMENT_METHOD_LABELS,
   PaymentMethod,
   Product,
@@ -73,8 +78,10 @@ import {
   saveSupplier,
   subscribeSupportTickets,
   subscribeTenantAccessCodesByCreator,
+  subscribeTenantAccountingEntries,
   subscribeTenantAuditLogs,
   subscribeTenantCustomers,
+  subscribeTenantInventorySessions,
   subscribeTenantInvites,
   subscribeTenantMembers,
   subscribeTenantProducts,
@@ -97,8 +104,20 @@ import {
   listPendingOfflineSales,
   syncOfflineSalesToFirestore,
 } from '../lib/indexedDbSync';
+import {
+  BluetoothPrinterStatus,
+  ThermalPaperWidth,
+  connectBluetoothPrinter,
+  disconnectBluetoothPrinter,
+  getBluetoothPrinterStatus,
+  printTestTicketViaBluetooth,
+  setBluetoothPaperWidth,
+  subscribeBluetoothPrinter,
+} from '../lib/bluetoothPrinter';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { signOutUser } from '../lib/firebase';
+import { AccountingModule } from './AccountingModule';
+import { InventoryModule } from './InventoryModule';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ReceiptModal } from './ReceiptModal';
 
@@ -116,9 +135,11 @@ type ModuleTab =
   | 'pos'
   | 'products'
   | 'stock'
+  | 'inventory'
   | 'sales'
   | 'customers'
   | 'suppliers'
+  | 'accounting'
   | 'reports'
   | 'team'
   | 'settings';
@@ -149,8 +170,18 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
   const [members, setMembers] = useState<TenantMember[]>([]);
   const [invites, setInvites] = useState<TenantInvite[]>([]);
   const [accessCodes, setAccessCodes] = useState<TenantAccessCode[]>([]);
+  const [accountingEntries, setAccountingEntries] = useState<AccountingEntry[]>([]);
+  const [inventorySessions, setInventorySessions] = useState<InventorySession[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [myTickets, setMyTickets] = useState<SupportTicket[]>([]);
+
+  // Bluetooth printer live state
+  const [btStatus, setBtStatus] = useState<BluetoothPrinterStatus>(() =>
+    getBluetoothPrinterStatus()
+  );
+  useEffect(() => {
+    return subscribeBluetoothPrinter(setBtStatus);
+  }, []);
 
   // Offline IndexedDB states
   const [offlineQueue, setOfflineQueue] = useState<OfflineQueuedSale[]>([]);
@@ -314,6 +345,12 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
     if (perms.stock) {
       unsubs.push(subscribeTenantStockMovements(tenant.tenantId, setMovements));
     }
+    if (perms.inventory) {
+      unsubs.push(subscribeTenantInventorySessions(tenant.tenantId, setInventorySessions));
+    }
+    if (perms.accounting) {
+      unsubs.push(subscribeTenantAccountingEntries(tenant.tenantId, setAccountingEntries));
+    }
     if (perms.team) {
       unsubs.push(subscribeTenantMembers(tenant.tenantId, setMembers));
       unsubs.push(subscribeTenantInvites(tenant.tenantId, user.uid, setInvites));
@@ -325,7 +362,17 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [tenant.tenantId, perms.sales, perms.customers, perms.suppliers, perms.stock, perms.team, user.uid]);
+  }, [
+    tenant.tenantId,
+    perms.sales,
+    perms.customers,
+    perms.suppliers,
+    perms.stock,
+    perms.inventory,
+    perms.accounting,
+    perms.team,
+    user.uid,
+  ]);
 
   // Auto-sync IndexedDB queue when back online
   const runOfflineSync = async () => {
@@ -668,9 +715,11 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
     { id: 'pos', label: 'Caisse (POS)', icon: <ShoppingCart className="w-4 h-4" />, visible: perms.pos },
     { id: 'products', label: 'Produits', icon: <Package className="w-4 h-4" />, visible: perms.products },
     { id: 'stock', label: 'Stocks', icon: <Boxes className="w-4 h-4" />, visible: perms.stock },
+    { id: 'inventory', label: 'Inventaire', icon: <ClipboardCheck className="w-4 h-4" />, visible: perms.inventory },
     { id: 'sales', label: 'Ventes & Tickets', icon: <Receipt className="w-4 h-4" />, visible: perms.sales },
     { id: 'customers', label: 'Clients', icon: <Users className="w-4 h-4" />, visible: perms.customers },
     { id: 'suppliers', label: 'Fournisseurs', icon: <Truck className="w-4 h-4" />, visible: perms.suppliers },
+    { id: 'accounting', label: 'Comptabilité', icon: <Calculator className="w-4 h-4" />, visible: perms.accounting },
     { id: 'reports', label: 'Rapports', icon: <BarChart3 className="w-4 h-4" />, visible: perms.reports },
     { id: 'team', label: 'Équipe & Caisses', icon: <UserPlus className="w-4 h-4" />, visible: perms.team },
     { id: 'settings', label: 'Paramètres', icon: <Settings className="w-4 h-4" />, visible: perms.settings },
@@ -1391,6 +1440,47 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                           {activeRegister.status === 'open' ? 'Clôturer' : 'Ouvrir'}
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        disabled={!btStatus.supported || btStatus.busy}
+                        onClick={async () => {
+                          try {
+                            if (btStatus.connected) {
+                              disconnectBluetoothPrinter();
+                              setSyncNotice('Imprimante Bluetooth déconnectée.');
+                            } else {
+                              const next = await connectBluetoothPrinter();
+                              setSyncNotice(
+                                `Imprimante Bluetooth connectée : ${next.deviceName || 'BLE'}.`
+                              );
+                            }
+                          } catch (error) {
+                            setSyncNotice(
+                              error instanceof Error
+                                ? error.message
+                                : 'Connexion Bluetooth impossible.'
+                            );
+                          }
+                        }}
+                        title={
+                          btStatus.connected
+                            ? `Connectée : ${btStatus.deviceName} (cliquer pour déconnecter)`
+                            : 'Connecter une imprimante thermique Bluetooth'
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border rounded-lg cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                          btStatus.connected
+                            ? 'border-teal-300 bg-teal-50 text-teal-800 hover:bg-teal-100'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Bluetooth className="w-3.5 h-3.5" />
+                        <span className="hidden xl:inline">
+                          {btStatus.connected
+                            ? btStatus.deviceName?.slice(0, 14) || 'BLE Prêt'
+                            : 'Imprimante BLE'}
+                        </span>
+                      </button>
                     </div>
                   </div>
 
@@ -2035,6 +2125,19 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
             </div>
           )}
 
+          {/* 4B. INVENTAIRE PHYSIQUE (RÉEL VS THÉORIQUE) */}
+          {tab === 'inventory' && (
+            <InventoryModule
+              tenant={tenant}
+              user={user}
+              role={membership.role}
+              isSuspended={isTenantSuspended}
+              products={products}
+              sessions={inventorySessions}
+              onNotice={setSyncNotice}
+            />
+          )}
+
           {/* 5. SALES */}
           {tab === 'sales' && (
             <div className="space-y-6">
@@ -2407,6 +2510,20 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                 </div>
               </div>
             </div>
+          )}
+
+          {/* 7B. COMPTABILITÉ SIMPLIFIÉE */}
+          {tab === 'accounting' && (
+            <AccountingModule
+              tenant={tenant}
+              user={user}
+              role={membership.role}
+              isSuspended={isTenantSuspended}
+              sales={allCombinedSales}
+              products={products}
+              entries={accountingEntries}
+              onNotice={setSyncNotice}
+            />
           )}
 
           {/* 8. REPORTS */}
@@ -3143,6 +3260,118 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                   </button>
                 </div>
               </form>
+
+              {/* Imprimante thermique Bluetooth */}
+              <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-9 h-9 rounded-lg bg-slate-100 text-teal-700 flex items-center justify-center shrink-0">
+                      <Bluetooth className="w-4 h-4" />
+                    </span>
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900">
+                        Imprimante thermique Bluetooth (ESC/POS)
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        {btStatus.connected
+                          ? `Connectée à ${btStatus.deviceName}`
+                          : btStatus.supported
+                          ? 'Aucune imprimante appairée pour cette session.'
+                          : 'Web Bluetooth indisponible sur ce navigateur (Chrome / Edge requis en HTTPS).'}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`text-xs font-medium ${
+                      btStatus.connected ? 'text-emerald-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {btStatus.connected ? 'Connectée' : 'Déconnectée'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-slate-600">Largeur rouleau :</span>
+                    <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
+                      {(['58mm', '80mm'] as ThermalPaperWidth[]).map((w) => (
+                        <button
+                          key={w}
+                          type="button"
+                          onClick={() => setBluetoothPaperWidth(w)}
+                          className={`px-3 py-1 text-xs font-mono font-medium rounded-md cursor-pointer ${
+                            btStatus.paperWidth === w
+                              ? 'bg-white text-slate-900 shadow-sm'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {w}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {btStatus.connected ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={btStatus.busy}
+                          onClick={async () => {
+                            try {
+                              await printTestTicketViaBluetooth(tenant, btStatus.paperWidth);
+                              setSyncNotice('Ticket test envoyé à l’imprimante Bluetooth.');
+                            } catch (error) {
+                              setSyncNotice(
+                                error instanceof Error
+                                  ? error.message
+                                  : 'Échec d’impression test Bluetooth.'
+                              );
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          Imprimer ticket test
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            disconnectBluetoothPrinter();
+                            setSyncNotice('Imprimante Bluetooth déconnectée.');
+                          }}
+                          className="px-3.5 py-2 text-xs font-medium text-rose-700 border border-rose-200 rounded-lg hover:bg-rose-50 cursor-pointer"
+                        >
+                          Déconnecter
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!btStatus.supported || btStatus.busy}
+                        onClick={async () => {
+                          try {
+                            const next = await connectBluetoothPrinter();
+                            setSyncNotice(
+                              `Imprimante Bluetooth connectée : ${next.deviceName || 'BLE'}.`
+                            );
+                          } catch (error) {
+                            setSyncNotice(
+                              error instanceof Error
+                                ? error.message
+                                : 'Connexion Bluetooth impossible.'
+                            );
+                          }
+                        }}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Bluetooth className="w-3.5 h-3.5" />
+                        {btStatus.busy ? 'Recherche BLE...' : 'Appairer une imprimante'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
           )}
         </main>

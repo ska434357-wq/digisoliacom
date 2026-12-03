@@ -506,6 +506,80 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AccountingEntry": {
+      "title": "AccountingEntry",
+      "description": "Manual income or expense ledger entry scoped to a commerce.",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "entryType": { "type": "string", "enum": ["income", "expense"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "label": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "amountXof": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "orange_money", "moov_money", "wave", "card"] },
+        "reference": { "type": "string", "maxLength": 80 },
+        "entryDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "entryId",
+        "tenantId",
+        "entryType",
+        "category",
+        "label",
+        "amountXof",
+        "paymentMethod",
+        "reference",
+        "entryDate",
+        "actorUid",
+        "actorName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InventorySession": {
+      "title": "InventorySession",
+      "description": "Physical inventory count session comparing real counted quantities against theoretical system stock.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "totalProductsCount": { "type": "integer" },
+        "discrepancyCount": { "type": "integer" },
+        "theoreticalTotalQty": { "type": "number" },
+        "realTotalQty": { "type": "number" },
+        "varianceQty": { "type": "number" },
+        "varianceValueXof": { "type": "number" },
+        "appliedToStock": { "type": "boolean" },
+        "items": { "type": "array" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionId",
+        "tenantId",
+        "title",
+        "notes",
+        "totalProductsCount",
+        "discrepancyCount",
+        "theoreticalTotalQty",
+        "realTotalQty",
+        "varianceQty",
+        "varianceValueXof",
+        "appliedToStock",
+        "items",
+        "actorUid",
+        "actorName",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -564,6 +638,14 @@
     "/tenants/{tenantId}/stock_movements/{movementId}": {
       "schema": { "$ref": "#/entities/StockMovement" },
       "description": "Immutable stock movement history belonging to the tenant."
+    },
+    "/tenants/{tenantId}/accounting_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/AccountingEntry" },
+      "description": "Simplified accounting ledger entries (expenses & other income) belonging to the tenant."
+    },
+    "/tenants/{tenantId}/inventory_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/InventorySession" },
+      "description": "Physical inventory count sessions comparing real vs theoretical stock belonging to the tenant."
     },
     "/tenants/{tenantId}/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },

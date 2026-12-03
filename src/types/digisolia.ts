@@ -204,6 +204,54 @@ export interface StockMovement {
   createdAt?: unknown;
 }
 
+export type AccountingEntryType = 'income' | 'expense';
+
+export interface AccountingEntry {
+  entryId: string;
+  tenantId: string;
+  entryType: AccountingEntryType;
+  category: string;
+  label: string;
+  amountXof: number;
+  paymentMethod: PaymentMethod;
+  reference: string;
+  entryDate: string;
+  actorUid: string;
+  actorName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface InventoryCountItem {
+  productId: string;
+  name: string;
+  sku: string;
+  unit: string;
+  theoreticalQty: number;
+  realQty: number;
+  varianceQty: number;
+  unitCostXof: number;
+  varianceValueXof: number;
+}
+
+export interface InventorySession {
+  sessionId: string;
+  tenantId: string;
+  title: string;
+  notes: string;
+  totalProductsCount: number;
+  discrepancyCount: number;
+  theoreticalTotalQty: number;
+  realTotalQty: number;
+  varianceQty: number;
+  varianceValueXof: number;
+  appliedToStock: boolean;
+  items: InventoryCountItem[];
+  actorUid: string;
+  actorName: string;
+  createdAt?: unknown;
+}
+
 export interface AuditLog {
   logId: string;
   tenantId: string;
@@ -277,6 +325,27 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   card: 'Carte Bancaire',
 };
 
+export const EXPENSE_CATEGORIES = [
+  'Achat marchandise / Stock',
+  'Loyer boutique',
+  'Électricité / Eau (SONABEL / ONEA)',
+  'Salaires & Primes',
+  'Transport & Livraison',
+  'Téléphone & Internet',
+  'Impôts & Taxes (Patente / TVA)',
+  'Frais Mobile Money / Banque',
+  'Entretien & Fournitures',
+  'Autre charge',
+];
+
+export const INCOME_CATEGORIES = [
+  'Apport en caisse',
+  'Recouvrement créance client',
+  'Ristourne fournisseur',
+  'Prestation annexe',
+  'Autre recette',
+];
+
 export const ROLE_MODULES: Record<
   TenantRole,
   {
@@ -284,9 +353,11 @@ export const ROLE_MODULES: Record<
     pos: boolean;
     products: boolean;
     stock: boolean;
+    inventory: boolean;
     sales: boolean;
     customers: boolean;
     suppliers: boolean;
+    accounting: boolean;
     reports: boolean;
     team: boolean;
     settings: boolean;
@@ -297,9 +368,11 @@ export const ROLE_MODULES: Record<
     pos: true,
     products: true,
     stock: true,
+    inventory: true,
     sales: true,
     customers: true,
     suppliers: true,
+    accounting: true,
     reports: true,
     team: true,
     settings: true,
@@ -309,9 +382,11 @@ export const ROLE_MODULES: Record<
     pos: true,
     products: true,
     stock: true,
+    inventory: true,
     sales: true,
     customers: true,
     suppliers: true,
+    accounting: true,
     reports: true,
     team: false,
     settings: false,
@@ -321,9 +396,11 @@ export const ROLE_MODULES: Record<
     pos: true,
     products: false,
     stock: false,
+    inventory: false,
     sales: true,
     customers: true,
     suppliers: false,
+    accounting: false,
     reports: false,
     team: false,
     settings: false,
@@ -333,9 +410,11 @@ export const ROLE_MODULES: Record<
     pos: false,
     products: true,
     stock: true,
+    inventory: true,
     sales: false,
     customers: false,
     suppliers: true,
+    accounting: false,
     reports: false,
     team: false,
     settings: false,
@@ -345,9 +424,11 @@ export const ROLE_MODULES: Record<
     pos: false,
     products: false,
     stock: true,
+    inventory: true,
     sales: true,
     customers: true,
     suppliers: true,
+    accounting: true,
     reports: true,
     team: false,
     settings: false,
