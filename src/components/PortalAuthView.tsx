@@ -2,7 +2,10 @@ import React, { useState } from 'react';
 import {
   ArrowRight,
   Building2,
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Globe,
   KeyRound,
   Menu,
@@ -77,6 +80,8 @@ const SUBDOMAIN_PROFILES: Record<
 export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost }) => {
   const [loading, setLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
   const [activeSubdomain, setActiveSubdomain] = useState<SubdomainKey>('commerce');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -94,6 +99,7 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
     }
     setLoading(true);
     setAuthError(null);
+    setUnauthorizedHost(null);
     try {
       await signInWithGoogle();
     } catch (error: unknown) {
@@ -106,8 +112,9 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
       if (code === 'auth/unauthorized-domain' || rawMessage.includes('auth/unauthorized-domain')) {
         const currentHost =
           typeof window !== 'undefined' ? window.location.hostname : 'ce domaine';
+        setUnauthorizedHost(currentHost);
         setAuthError(
-          `Domaine non autorisé (${currentHost}). Ajoutez « ${currentHost} » dans Firebase Console → Authentication → Settings → Authorized domains (projet profound-contact-pgt36), ou ouvrez l'application depuis l'URL de développement autorisée.`
+          `Domaine non autorisé (${currentHost}). Ajoutez « ${currentHost} » dans Firebase Console → Authentication → Settings → Authorized domains (projet profound-contact-pgt36).`
         );
       } else if (code === 'auth/popup-blocked' || rawMessage.includes('auth/popup-blocked')) {
         setAuthError(
@@ -305,8 +312,42 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
 
               <div className="mt-8 pt-6 border-t border-slate-200">
                 {authError && (
-                  <div className="mb-4 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
-                    {authError}
+                  <div className="mb-4 p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-2.5">
+                    <p>{authError}</p>
+                    {unauthorizedHost && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(unauthorizedHost);
+                            setCopiedHost(true);
+                            setTimeout(() => setCopiedHost(false), 2000);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-mono font-semibold text-rose-900 bg-white border border-rose-300 rounded-md hover:bg-rose-100 cursor-pointer"
+                        >
+                          {copiedHost ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-700" />
+                              Copié : {unauthorizedHost}
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              Copier {unauthorizedHost}
+                            </>
+                          )}
+                        </button>
+                        <a
+                          href="https://console.firebase.google.com/project/profound-contact-pgt36/authentication/settings"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Ouvrir Firebase Console
+                        </a>
+                      </div>
+                    )}
                   </div>
                 )}
 

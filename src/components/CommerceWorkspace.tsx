@@ -33,6 +33,8 @@ import {
   Truck,
   UserPlus,
   Users,
+  Volume2,
+  VolumeX,
   Wifi,
   WifiOff,
   X,
@@ -114,6 +116,11 @@ import {
   setBluetoothPaperWidth,
   subscribeBluetoothPrinter,
 } from '../lib/bluetoothPrinter';
+import {
+  isPosSoundEnabled,
+  playAddToCartBeep,
+  setPosSoundEnabled,
+} from '../lib/posAudio';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { signOutUser } from '../lib/firebase';
 import { AccountingModule } from './AccountingModule';
@@ -182,6 +189,9 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
   useEffect(() => {
     return subscribeBluetoothPrinter(setBtStatus);
   }, []);
+
+  // POS sound preference
+  const [posSound, setPosSound] = useState<boolean>(() => isPosSoundEnabled());
 
   // Offline IndexedDB states
   const [offlineQueue, setOfflineQueue] = useState<OfflineQueuedSale[]>([]);
@@ -547,12 +557,20 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
 
   const addToCart = (product: Product) => {
     if (product.stockQuantity <= 0) return;
+    const existing = cart.find((i) => i.product.productId === product.productId);
+    if (existing && existing.quantity >= product.stockQuantity) return;
+
+    playAddToCartBeep();
+
     setCart((prev) => {
       const idx = prev.findIndex((i) => i.product.productId === product.productId);
       if (idx >= 0) {
+        if (prev[idx].quantity >= product.stockQuantity) return prev;
         const next = [...prev];
-        const newQty = Math.min(product.stockQuantity, next[idx].quantity + 1);
-        next[idx] = { ...next[idx], quantity: newQty };
+        next[idx] = {
+          ...next[idx],
+          quantity: Math.min(product.stockQuantity, next[idx].quantity + 1),
+        };
         return next;
       }
       return [...prev, { product, quantity: 1 }];
@@ -1480,6 +1498,33 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                             ? btStatus.deviceName?.slice(0, 14) || 'BLE Prêt'
                             : 'Imprimante BLE'}
                         </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !posSound;
+                          setPosSound(next);
+                          setPosSoundEnabled(next);
+                          if (next) playAddToCartBeep();
+                        }}
+                        title={
+                          posSound
+                            ? 'Son d’ajout activé (cliquer pour couper)'
+                            : 'Son d’ajout coupé (cliquer pour activer)'
+                        }
+                        aria-label={posSound ? 'Couper le son POS' : 'Activer le son POS'}
+                        className={`p-2 border rounded-lg cursor-pointer transition-colors ${
+                          posSound
+                            ? 'border-slate-300 bg-white text-teal-700 hover:bg-slate-100'
+                            : 'border-slate-200 bg-slate-100 text-slate-400 hover:text-slate-600'
+                        }`}
+                      >
+                        {posSound ? (
+                          <Volume2 className="w-4 h-4" />
+                        ) : (
+                          <VolumeX className="w-4 h-4" />
+                        )}
                       </button>
                     </div>
                   </div>
