@@ -16,6 +16,7 @@ import {
   claimTenantAccessCode,
   ensureDefaultPlansIfEmpty,
   ensureUserProfile,
+  repairOwnerMemberDocIfNeeded,
   subscribeAllAccessCodesForPlatformAdmin,
   subscribeAllTenantsForPlatformAdmin,
   subscribeAuthoritativeMember,
@@ -25,6 +26,7 @@ import {
   subscribeSupportTickets,
   subscribeTenantById,
   subscribeUserMemberships,
+  syncOwnMembershipMirror,
   updateUserActiveTenant,
 } from './services/digisoliaService';
 import { PortalAuthView } from './components/PortalAuthView';
@@ -184,12 +186,90 @@ export default function App() {
   }, [authReady, user, isPlatformAdmin]);
 
   const [activeMemberDoc, setActiveMemberDoc] = useState<TenantMember | null>(null);
+  const [memberResolved, setMemberResolved] = useState(false);
 
-  // Active tenant subscription
+  // Authoritative member check FIRST — never attach tenant listeners if membership is missing or suspended
   useEffect(() => {
     if (!authReady || !user || !selectedTenantId || mode !== 'tenant') {
       setActiveTenant(null);
       setActiveMemberDoc(null);
+      setMemberResolved(false);
+      return;
+    }
+
+    let cancelled = false;
+    setMemberResolved(false);
+    setActiveMemberDoc(null);
+
+    const unsubMember = subscribeAuthoritativeMember(
+      selectedTenantId,
+      user.uid,
+      async (member) => {
+        if (cancelled) return;
+
+        if (!member) {
+          const repaired = await repairOwnerMemberDocIfNeeded(selectedTenantId, user);
+          if (cancelled) return;
+          if (repaired) {
+            setActiveMemberDoc(repaired);
+            setMemberResolved(true);
+            return;
+          }
+          setActiveMemberDoc(null);
+          setMemberResolved(true);
+          setPendingCodeError(
+            "Votre accès à cet espace commerce n'est plus actif ou a été retiré."
+          );
+          setSelectedTenantId('');
+          setMode('launcher');
+          setRequestedHost('app.digisolia.com');
+          updateUrlHost('app.digisolia.com');
+          updateUserActiveTenant(user.uid, '', '').catch(() => {});
+          return;
+        }
+
+        const mirror = memberships.find((m) => m.tenantId === selectedTenantId);
+        if (!mirror || mirror.role !== member.role || mirror.status !== member.status) {
+          syncOwnMembershipMirror(user.uid, member).catch(() => {});
+        }
+
+        if (member.status !== 'active') {
+          setActiveMemberDoc(member);
+          setMemberResolved(true);
+          setPendingCodeError(
+            "Votre accès à cet espace commerce est actuellement suspendu par l'administrateur."
+          );
+          setSelectedTenantId('');
+          setMode('launcher');
+          setRequestedHost('app.digisolia.com');
+          updateUrlHost('app.digisolia.com');
+          updateUserActiveTenant(user.uid, '', '').catch(() => {});
+          return;
+        }
+
+        setActiveMemberDoc(member);
+        setMemberResolved(true);
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubMember();
+    };
+  }, [authReady, user, selectedTenantId, mode]);
+
+  // Active tenant subscription ONLY when authoritative membership is verified active
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      !selectedTenantId ||
+      mode !== 'tenant' ||
+      !memberResolved ||
+      !activeMemberDoc ||
+      activeMemberDoc.status !== 'active'
+    ) {
+      setActiveTenant(null);
       return;
     }
     const unsubTenant = subscribeTenantById(selectedTenantId, (tenant) => {
@@ -200,16 +280,14 @@ export default function App() {
         updateUrlHost(host);
       }
     });
-    const unsubMember = subscribeAuthoritativeMember(selectedTenantId, user.uid, setActiveMemberDoc);
     return () => {
       unsubTenant();
-      unsubMember();
     };
-  }, [authReady, user, selectedTenantId, mode]);
+  }, [authReady, user, selectedTenantId, mode, memberResolved, activeMemberDoc]);
 
   const activeMembership = useMemo(
-    () => activeMemberDoc || memberships.find((m) => m.tenantId === selectedTenantId) || null,
-    [activeMemberDoc, memberships, selectedTenantId]
+    () => (activeMemberDoc && activeMemberDoc.status === 'active' ? activeMemberDoc : null),
+    [activeMemberDoc]
   );
 
   const handleEnterSuperAdmin = () => {
@@ -262,6 +340,13 @@ export default function App() {
           onSwitchToLauncher={handleSwitchLauncher}
           onOpenTenant={handleOpenTenant}
         />
+      ) : mode === 'tenant' && (!memberResolved || (activeMembership && !activeTenant)) ? (
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+          <div className="text-center space-y-2">
+            <div className="font-display font-bold text-lg text-slate-900">DIGISOLIA CLOUD</div>
+            <div className="text-xs text-slate-500">Vérification des droits d’accès au commerce...</div>
+          </div>
+        </div>
       ) : mode === 'tenant' && activeTenant && activeMembership ? (
         <CommerceWorkspace
           user={user}

@@ -7,6 +7,7 @@ import {
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from './firebase';
 import { Customer, PaymentMethod, Product, Sale, SaleLineItem } from '../types/digisolia';
+import { getWarehouseProductStock, roundQty } from './quincaillerieEngine';
 
 const DB_NAME = 'digisolia_offline_db';
 const DB_VERSION = 1;
@@ -181,19 +182,35 @@ export async function syncOfflineSalesToFirestore(
       };
       batch.set(saleRef, salePayload);
 
-      // Décrémente les stocks et consigne les mouvements de stock
+      // Décrémente les stocks (en unité de base et par dépôt) et consigne les mouvements de stock
       for (const line of item.items) {
         const prod = currentProducts.find((p) => p.productId === line.productId);
         if (prod) {
+          const allowDec = Boolean(prod.allowDecimal);
+          const deductBase = roundQty(
+            Math.max(0, line.baseQuantityDeducted ?? line.quantity),
+            allowDec
+          );
           const prevStock = Math.max(0, prod.stockQuantity);
-          const nextStock = Math.max(0, prevStock - line.quantity);
+          const nextStock = roundQty(Math.max(0, prevStock - deductBase), allowDec);
           const prodRef = doc(db, `tenants/${tenantId}/products`, line.productId);
-          batch.update(prodRef, {
+          const prodUpdate: Record<string, unknown> = {
             stockQuantity: nextStock,
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (line.warehouseId) {
+            const prevWh = getWarehouseProductStock(prod, line.warehouseId);
+            const nextWh = roundQty(Math.max(0, prevWh - deductBase), allowDec);
+            prodUpdate.warehouseStocks = {
+              ...(prod.warehouseStocks || {}),
+              [line.warehouseId]: nextWh,
+            };
+          }
+          batch.update(prodRef, prodUpdate);
 
-          const movId = `mov_${item.clientTxId}_${line.productId}`.slice(0, 64);
+          const movId = `mov_${item.clientTxId}_${line.productId}_${line.unitName || 'u'}`
+            .replace(/[^a-zA-Z0-9_-]/g, '_')
+            .slice(0, 64);
           const movRef = doc(db, `tenants/${tenantId}/stock_movements`, movId);
           batch.set(movRef, {
             movementId: movId,
@@ -201,10 +218,15 @@ export async function syncOfflineSalesToFirestore(
             productId: line.productId,
             productName: line.name.slice(0, 120),
             type: 'sale',
-            quantityDelta: -line.quantity,
+            quantityDelta: -deductBase,
             previousStock: prevStock,
             newStock: nextStock,
-            reason: `Vente hors-ligne synchronisée (${item.clientTxId})`.slice(0, 200),
+            reason: `Vente hors-ligne ${line.quantity} ${line.unitName || prod.unit} (${item.clientTxId})`.slice(0, 200),
+            warehouseId: (line.warehouseId || '').slice(0, 64),
+            unitName: (line.unitName || prod.unit).slice(0, 32),
+            conversionFactor: line.conversionFactor || 1,
+            inputQuantity: line.quantity,
+            referenceDocument: item.clientTxId.slice(0, 80),
             actorUid: item.cashierUid,
             actorName: item.cashierName.slice(0, 120),
             createdAt: serverTimestamp(),

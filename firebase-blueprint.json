@@ -171,19 +171,25 @@
     },
     "Product": {
       "title": "Product",
-      "description": "Inventory item belonging to a single commerce.",
+      "description": "Inventory item belonging to a single commerce with multi-unit conversions and optional warehouse balances.",
       "type": "object",
       "properties": {
         "productId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
         "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "brand": { "type": "string", "maxLength": 80 },
         "category": { "type": "string", "minLength": 1, "maxLength": 60 },
         "unit": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "allowDecimal": { "type": "boolean" },
         "purchasePriceXof": { "type": "number" },
         "sellingPriceXof": { "type": "number" },
         "stockQuantity": { "type": "number" },
         "minStockAlert": { "type": "number" },
+        "packUnits": { "type": "array" },
+        "priceTiers": { "type": "array" },
+        "warehouseStocks": { "type": "object" },
         "active": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -199,6 +205,33 @@
         "sellingPriceXof",
         "stockQuantity",
         "minStockAlert",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Warehouse": {
+      "title": "Warehouse",
+      "description": "Physical depot or storage location belonging to a commerce.",
+      "type": "object",
+      "properties": {
+        "warehouseId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "location": { "type": "string", "maxLength": 120 },
+        "isDefault": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "warehouseId",
+        "tenantId",
+        "name",
+        "code",
+        "location",
+        "isDefault",
         "active",
         "createdAt",
         "updatedAt"
@@ -311,18 +344,25 @@
     },
     "StockMovement": {
       "title": "StockMovement",
-      "description": "Immutable stock movement ledger entry.",
+      "description": "Immutable stock movement ledger entry with unit conversion and warehouse metadata.",
       "type": "object",
       "properties": {
         "movementId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
         "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
         "productId": { "type": "string", "maxLength": 64 },
         "productName": { "type": "string", "maxLength": 120 },
-        "type": { "type": "string", "enum": ["in", "out", "adjustment", "sale"] },
+        "type": { "type": "string", "enum": ["in", "out", "adjustment", "sale", "transfer", "reversal"] },
         "quantityDelta": { "type": "number" },
         "previousStock": { "type": "number" },
         "newStock": { "type": "number" },
         "reason": { "type": "string", "maxLength": 200 },
+        "warehouseId": { "type": "string", "maxLength": 64 },
+        "warehouseName": { "type": "string", "maxLength": 80 },
+        "unitName": { "type": "string", "maxLength": 32 },
+        "conversionFactor": { "type": "number" },
+        "inputQuantity": { "type": "number" },
+        "unitCostXof": { "type": "number" },
+        "referenceDocument": { "type": "string", "maxLength": 80 },
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "actorName": { "type": "string", "maxLength": 120 },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -340,6 +380,47 @@
         "actorUid",
         "actorName",
         "createdAt"
+      ]
+    },
+    "StockReception": {
+      "title": "StockReception",
+      "description": "Validated supplier purchase delivery converting purchase units into base stock with CMP valuation.",
+      "type": "object",
+      "properties": {
+        "receptionId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "tenantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "supplierId": { "type": "string", "maxLength": 64 },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "warehouseId": { "type": "string", "maxLength": 64 },
+        "warehouseName": { "type": "string", "maxLength": 80 },
+        "referenceDocument": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "totalCostXof": { "type": "number" },
+        "itemCount": { "type": "integer" },
+        "items": { "type": "array" },
+        "status": { "type": "string", "enum": ["validated", "cancelled"] },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "receptionId",
+        "tenantId",
+        "supplierId",
+        "supplierName",
+        "warehouseId",
+        "warehouseName",
+        "referenceDocument",
+        "notes",
+        "totalCostXof",
+        "itemCount",
+        "items",
+        "status",
+        "actorUid",
+        "actorName",
+        "createdAt",
+        "updatedAt"
       ]
     },
     "AuditLog": {
@@ -635,9 +716,17 @@
       "schema": { "$ref": "#/entities/Sale" },
       "description": "Immutable POS sales ledger belonging to the tenant."
     },
+    "/tenants/{tenantId}/warehouses/{warehouseId}": {
+      "schema": { "$ref": "#/entities/Warehouse" },
+      "description": "Storage depots and hardware store locations belonging to the tenant."
+    },
     "/tenants/{tenantId}/stock_movements/{movementId}": {
       "schema": { "$ref": "#/entities/StockMovement" },
       "description": "Immutable stock movement history belonging to the tenant."
+    },
+    "/tenants/{tenantId}/stock_receptions/{receptionId}": {
+      "schema": { "$ref": "#/entities/StockReception" },
+      "description": "Supplier delivery receptions converting purchase units into base stock."
     },
     "/tenants/{tenantId}/accounting_entries/{entryId}": {
       "schema": { "$ref": "#/entities/AccountingEntry" },

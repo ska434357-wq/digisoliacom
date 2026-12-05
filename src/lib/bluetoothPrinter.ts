@@ -229,13 +229,17 @@ export function buildEscPosReceiptPayload(
     for (const nameLine of wrapTextLines(item.name, cols)) {
       pushText(nameLine);
     }
+    const unitTag = item.unitName ? ` ${item.unitName}` : '';
     pushText(
       padPair(
-        `  ${item.quantity} x ${formatXofPlain(item.unitPriceXof)}`,
+        `  ${item.quantity}${unitTag} x ${formatXofPlain(item.unitPriceXof)}`,
         formatXofPlain(item.lineTotalXof),
         cols
       )
     );
+    if (item.conversionFactor && item.conversionFactor > 1 && item.baseQuantityDeducted) {
+      pushText(`  (= ${item.baseQuantityDeducted} ${item.baseUnitName || 'u.'})`);
+    }
   }
   pushText(sep);
 

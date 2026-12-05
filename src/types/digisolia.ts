@@ -116,17 +116,50 @@ export interface Register {
   updatedAt?: unknown;
 }
 
+export interface ProductUnitConversion {
+  unitId: string;
+  unitName: string;
+  factor: number;
+  barcode?: string;
+  sellingPriceXof?: number;
+  purchaseAllowed: boolean;
+  saleAllowed: boolean;
+}
+
+export interface PriceTier {
+  minQtyBase: number;
+  unitPriceXof: number;
+}
+
 export interface Product {
   productId: string;
   tenantId: string;
   name: string;
   sku: string;
+  barcode?: string;
+  brand?: string;
   category: string;
   unit: string;
+  allowDecimal?: boolean;
   purchasePriceXof: number;
   sellingPriceXof: number;
   stockQuantity: number;
   minStockAlert: number;
+  packUnits?: ProductUnitConversion[];
+  priceTiers?: PriceTier[];
+  warehouseStocks?: Record<string, number>;
+  active: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Warehouse {
+  warehouseId: string;
+  tenantId: string;
+  name: string;
+  code: string;
+  location: string;
+  isDefault: boolean;
   active: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -164,6 +197,11 @@ export interface SaleLineItem {
   quantity: number;
   unitPriceXof: number;
   lineTotalXof: number;
+  unitName?: string;
+  baseUnitName?: string;
+  conversionFactor?: number;
+  baseQuantityDeducted?: number;
+  warehouseId?: string;
 }
 
 export interface Sale {
@@ -189,19 +227,67 @@ export interface Sale {
   createdAt?: unknown;
 }
 
+export type StockMovementType =
+  | 'in'
+  | 'out'
+  | 'adjustment'
+  | 'sale'
+  | 'transfer'
+  | 'reversal';
+
 export interface StockMovement {
   movementId: string;
   tenantId: string;
   productId: string;
   productName: string;
-  type: 'in' | 'out' | 'adjustment' | 'sale';
+  type: StockMovementType;
   quantityDelta: number;
   previousStock: number;
   newStock: number;
   reason: string;
+  warehouseId?: string;
+  warehouseName?: string;
+  unitName?: string;
+  conversionFactor?: number;
+  inputQuantity?: number;
+  unitCostXof?: number;
+  referenceDocument?: string;
   actorUid: string;
   actorName: string;
   createdAt?: unknown;
+}
+
+export interface StockReceptionItem {
+  productId: string;
+  name: string;
+  sku: string;
+  purchaseUnitName: string;
+  baseUnitName: string;
+  conversionFactor: number;
+  inputQuantity: number;
+  baseQuantityAdded: number;
+  purchaseUnitCostXof: number;
+  baseUnitCostXof: number;
+  lineTotalXof: number;
+}
+
+export interface StockReception {
+  receptionId: string;
+  tenantId: string;
+  supplierId: string;
+  supplierName: string;
+  warehouseId: string;
+  warehouseName: string;
+  referenceDocument: string;
+  notes: string;
+  totalCostXof: number;
+  itemCount: number;
+  items: StockReceptionItem[];
+  status: 'validated' | 'cancelled';
+  actorUid: string;
+  actorName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export type AccountingEntryType = 'income' | 'expense';

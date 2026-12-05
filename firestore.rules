@@ -59,15 +59,29 @@ service cloud.firestore {
       return tenantExists(tenantId) && get(tenantPath(tenantId)).data.status != 'suspended';
     }
 
+    function isTenantOwner(tenantId) {
+      return isVerified()
+        && tenantExists(tenantId)
+        && get(tenantPath(tenantId)).data.ownerUid == request.auth.uid;
+    }
+
     function isTenantMember(tenantId) {
       return isVerified()
-        && exists(memberPath(tenantId, request.auth.uid))
-        && get(memberPath(tenantId, request.auth.uid)).data.status == 'active';
+        && (
+          (exists(memberPath(tenantId, request.auth.uid))
+            && get(memberPath(tenantId, request.auth.uid)).data.status == 'active')
+          || isTenantOwner(tenantId)
+        );
     }
 
     function hasTenantRole(tenantId, roles) {
-      return isTenantMember(tenantId)
-        && get(memberPath(tenantId, request.auth.uid)).data.role in roles;
+      return isVerified()
+        && (
+          (exists(memberPath(tenantId, request.auth.uid))
+            && get(memberPath(tenantId, request.auth.uid)).data.status == 'active'
+            && get(memberPath(tenantId, request.auth.uid)).data.role in roles)
+          || isTenantOwner(tenantId)
+        );
     }
 
     function isTenantAdmin(tenantId) {
@@ -271,20 +285,47 @@ service cloud.firestore {
           'active', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'productId', 'tenantId', 'name', 'sku', 'category', 'unit',
-          'purchasePriceXof', 'sellingPriceXof', 'stockQuantity', 'minStockAlert',
-          'active', 'createdAt', 'updatedAt'
+          'productId', 'tenantId', 'name', 'sku', 'barcode', 'brand',
+          'category', 'unit', 'allowDecimal', 'purchasePriceXof', 'sellingPriceXof',
+          'stockQuantity', 'minStockAlert', 'packUnits', 'priceTiers',
+          'warehouseStocks', 'active', 'createdAt', 'updatedAt'
         ])
         && data.productId == productId
         && data.tenantId == tenantId
         && isStr(data.name, 1, 120)
         && isStr(data.sku, 1, 40)
+        && (!('barcode' in data) || isStr(data.barcode, 0, 64))
+        && (!('brand' in data) || isStr(data.brand, 0, 80))
         && isStr(data.category, 1, 60)
         && isStr(data.unit, 1, 24)
+        && (!('allowDecimal' in data) || data.allowDecimal is bool)
         && data.purchasePriceXof is number && data.purchasePriceXof >= 0
         && data.sellingPriceXof is number && data.sellingPriceXof >= 0
         && data.stockQuantity is number && data.stockQuantity >= 0
         && data.minStockAlert is number && data.minStockAlert >= 0
+        && (!('packUnits' in data) || (data.packUnits is list && data.packUnits.size() <= 8 && (data.packUnits.size() == 0 || data.packUnits[0] is map)))
+        && (!('priceTiers' in data) || (data.priceTiers is list && data.priceTiers.size() <= 6 && (data.priceTiers.size() == 0 || data.priceTiers[0] is map)))
+        && (!('warehouseStocks' in data) || (data.warehouseStocks is map && data.warehouseStocks.size() <= 20))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWarehouse(data, tenantId, warehouseId) {
+      return data.keys().hasAll([
+          'warehouseId', 'tenantId', 'name', 'code', 'location',
+          'isDefault', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'warehouseId', 'tenantId', 'name', 'code', 'location',
+          'isDefault', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.warehouseId == warehouseId
+        && data.tenantId == tenantId
+        && isStr(data.name, 1, 80)
+        && isStr(data.code, 1, 32)
+        && isStr(data.location, 0, 120)
+        && data.isDefault is bool
         && data.active is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -378,20 +419,61 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'movementId', 'tenantId', 'productId', 'productName', 'type',
           'quantityDelta', 'previousStock', 'newStock', 'reason',
+          'warehouseId', 'warehouseName', 'unitName', 'conversionFactor',
+          'inputQuantity', 'unitCostXof', 'referenceDocument',
           'actorUid', 'actorName', 'createdAt'
         ])
         && data.movementId == movementId
         && data.tenantId == tenantId
         && isStr(data.productId, 1, 64)
         && isStr(data.productName, 1, 120)
-        && data.type in ['in', 'out', 'adjustment', 'sale']
+        && data.type in ['in', 'out', 'adjustment', 'sale', 'transfer', 'reversal']
         && data.quantityDelta is number
         && data.previousStock is number && data.previousStock >= 0
         && data.newStock is number && data.newStock >= 0
         && isStr(data.reason, 1, 200)
+        && (!('warehouseId' in data) || isStr(data.warehouseId, 0, 64))
+        && (!('warehouseName' in data) || isStr(data.warehouseName, 0, 80))
+        && (!('unitName' in data) || isStr(data.unitName, 0, 32))
+        && (!('conversionFactor' in data) || (data.conversionFactor is number && data.conversionFactor > 0))
+        && (!('inputQuantity' in data) || data.inputQuantity is number)
+        && (!('unitCostXof' in data) || (data.unitCostXof is number && data.unitCostXof >= 0))
+        && (!('referenceDocument' in data) || isStr(data.referenceDocument, 0, 80))
         && data.actorUid == request.auth.uid
         && isStr(data.actorName, 1, 120)
         && data.createdAt is timestamp;
+    }
+
+    function isValidStockReception(data, tenantId, receptionId) {
+      return data.keys().hasAll([
+          'receptionId', 'tenantId', 'supplierId', 'supplierName',
+          'warehouseId', 'warehouseName', 'referenceDocument', 'notes',
+          'totalCostXof', 'itemCount', 'items', 'status',
+          'actorUid', 'actorName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'receptionId', 'tenantId', 'supplierId', 'supplierName',
+          'warehouseId', 'warehouseName', 'referenceDocument', 'notes',
+          'totalCostXof', 'itemCount', 'items', 'status',
+          'actorUid', 'actorName', 'createdAt', 'updatedAt'
+        ])
+        && data.receptionId == receptionId
+        && data.tenantId == tenantId
+        && isStr(data.supplierId, 0, 64)
+        && isStr(data.supplierName, 1, 120)
+        && isStr(data.warehouseId, 0, 64)
+        && isStr(data.warehouseName, 1, 80)
+        && isStr(data.referenceDocument, 0, 80)
+        && isStr(data.notes, 0, 300)
+        && data.totalCostXof is number && data.totalCostXof >= 0
+        && data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 50
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 50
+        && data.items[0] is map
+        && data.status in ['validated', 'cancelled']
+        && isStr(data.actorUid, 1, 128)
+        && isStr(data.actorName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidAccountingEntry(data, tenantId, entryId) {
@@ -756,8 +838,10 @@ service cloud.firestore {
               && incoming().role == 'admin'
               && incoming().status == 'active'
               && incoming().tenantOwnerUid == request.auth.uid
-              && !tenantExists(tenantId)
-              && getAfter(tenantPath(tenantId)).data.ownerUid == request.auth.uid
+              && (
+                (!tenantExists(tenantId) && getAfter(tenantPath(tenantId)).data.ownerUid == request.auth.uid)
+                || isTenantOwner(tenantId)
+              )
             )
             || (
               memberUid == request.auth.uid
@@ -848,12 +932,33 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && tenantActive(tenantId)
           && (
-            (hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager']) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sku', 'category', 'unit', 'purchasePriceXof', 'sellingPriceXof', 'stockQuantity', 'minStockAlert', 'active', 'updatedAt']))
-            || (hasTenantRole(tenantId, ['cashier']) && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'updatedAt']) && incoming().stockQuantity <= existing().stockQuantity)
+            (hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager']) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sku', 'barcode', 'brand', 'category', 'unit', 'allowDecimal', 'purchasePriceXof', 'sellingPriceXof', 'stockQuantity', 'minStockAlert', 'packUnits', 'priceTiers', 'warehouseStocks', 'active', 'updatedAt']))
+            || (hasTenantRole(tenantId, ['cashier']) && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'warehouseStocks', 'updatedAt']) && incoming().stockQuantity <= existing().stockQuantity)
           );
         allow delete: if isVerified() && isValidId(tenantId) && isValidId(productId)
           && tenantActive(tenantId)
           && hasTenantRole(tenantId, ['admin', 'manager']);
+      }
+
+      match /warehouses/{warehouseId} {
+        allow get: if isValidId(tenantId) && isValidId(warehouseId) && isTenantMember(tenantId);
+        allow list: if isTenantMember(tenantId);
+        allow create: if isVerified() && isValidId(tenantId) && isValidId(warehouseId)
+          && isValidWarehouse(incoming(), tenantId, warehouseId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && tenantActive(tenantId)
+          && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager']);
+        allow update: if isVerified() && isValidId(tenantId) && isValidId(warehouseId)
+          && isValidWarehouse(incoming(), tenantId, warehouseId)
+          && incoming().createdAt == existing().createdAt
+          && incoming().tenantId == existing().tenantId
+          && incoming().warehouseId == existing().warehouseId
+          && incoming().updatedAt == request.time
+          && tenantActive(tenantId)
+          && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'location', 'isDefault', 'active', 'updatedAt']);
+        allow delete: if false;
       }
 
       match /customers/{customerId} {
@@ -918,6 +1023,32 @@ service cloud.firestore {
           && tenantActive(tenantId)
           && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'cashier']);
         allow update, delete: if false;
+      }
+
+      match /stock_receptions/{receptionId} {
+        allow get: if isValidId(tenantId) && isValidId(receptionId) && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'accountant']);
+        allow list: if hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'accountant']);
+        allow create: if isVerified() && isValidId(tenantId) && isValidId(receptionId)
+          && isValidStockReception(incoming(), tenantId, receptionId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().status == 'validated'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && tenantActive(tenantId)
+          && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager']);
+        allow update: if isVerified() && isValidId(tenantId) && isValidId(receptionId)
+          && isValidStockReception(incoming(), tenantId, receptionId)
+          && existing().status == 'validated'
+          && incoming().status == 'cancelled'
+          && incoming().createdAt == existing().createdAt
+          && incoming().tenantId == existing().tenantId
+          && incoming().receptionId == existing().receptionId
+          && incoming().actorUid == existing().actorUid
+          && incoming().updatedAt == request.time
+          && tenantActive(tenantId)
+          && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if false;
       }
 
       match /accounting_entries/{entryId} {

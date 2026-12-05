@@ -3,6 +3,8 @@ import { User } from 'firebase/auth';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   Download,
   Eye,
@@ -18,8 +20,15 @@ import {
   Product,
   Tenant,
   TenantRole,
+  Warehouse,
   formatXof,
 } from '../types/digisolia';
+import {
+  formatPackagingSummary,
+  formatQty,
+  getWarehouseProductStock,
+  roundQty,
+} from '../lib/quincaillerieEngine';
 import { commitInventorySession } from '../services/digisoliaService';
 
 interface InventoryModuleProps {
@@ -28,6 +37,7 @@ interface InventoryModuleProps {
   role: TenantRole;
   isSuspended: boolean;
   products: Product[];
+  warehouses?: Warehouse[];
   sessions: InventorySession[];
   onNotice: (msg: string) => void;
 }
@@ -38,24 +48,33 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
   role,
   isSuspended,
   products,
+  warehouses = [],
   sessions,
   onNotice,
 }) => {
   const canReconcile = role !== 'accountant' && !isSuspended;
+  const PAGE_SIZE = 50;
 
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [warehouseFilter, setWarehouseFilter] = useState('all');
   const [onlyDiscrepancies, setOnlyDiscrepancies] = useState(false);
+  const [page, setPage] = useState(1);
 
   // Map of productId -> real physical quantity counted by operator
   const [countedMap, setCountedMap] = useState<Record<string, number>>({});
   const [title, setTitle] = useState(
-    `Inventaire du ${new Date().toLocaleDateString('fr-FR', { dateStyle: 'medium' })}`
+    `Inventaire tournant du ${new Date().toLocaleDateString('fr-FR', { dateStyle: 'medium' })}`
   );
   const [notes, setNotes] = useState('');
   const [applyToStock, setApplyToStock] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [selectedSession, setSelectedSession] = useState<InventorySession | null>(null);
+
+  const activeWarehouses = useMemo(
+    () => warehouses.filter((w) => w.active),
+    [warehouses]
+  );
 
   const categories = useMemo(() => {
     const set = new Set(products.map((p) => p.category));
@@ -64,10 +83,13 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
 
   const comparisonRows = useMemo(() => {
     return products.map((p) => {
-      const theoreticalQty = p.stockQuantity;
+      const theoreticalQty =
+        warehouseFilter === 'all'
+          ? p.stockQuantity
+          : getWarehouseProductStock(p, warehouseFilter);
       const realQty =
         typeof countedMap[p.productId] === 'number' ? countedMap[p.productId] : theoreticalQty;
-      const varianceQty = realQty - theoreticalQty;
+      const varianceQty = roundQty(realQty - theoreticalQty, Boolean(p.allowDecimal));
       const varianceValueXof = Math.round(varianceQty * p.purchasePriceXof);
       const isModified = typeof countedMap[p.productId] === 'number';
       return {
@@ -79,7 +101,7 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
         isModified,
       };
     });
-  }, [products, countedMap]);
+  }, [products, countedMap, warehouseFilter]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -89,10 +111,18 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
       if (!q) return true;
       return (
         row.product.name.toLowerCase().includes(q) ||
-        row.product.sku.toLowerCase().includes(q)
+        row.product.sku.toLowerCase().includes(q) ||
+        (row.product.barcode || '').toLowerCase().includes(q)
       );
     });
   }, [comparisonRows, search, categoryFilter, onlyDiscrepancies]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedRows = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredRows.slice(start, start + PAGE_SIZE);
+  }, [filteredRows, safePage]);
 
   const summary = useMemo(() => {
     let theoreticalTotalQty = 0;
@@ -102,7 +132,7 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
     let surplusCount = 0;
     let varianceValueXof = 0;
 
-    for (const r of comparisonRows) {
+    for (const r of filteredRows) {
       theoreticalTotalQty += r.theoreticalQty;
       realTotalQty += r.realQty;
       varianceValueXof += r.varianceValueXof;
@@ -114,20 +144,20 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
     }
 
     return {
-      totalProducts: comparisonRows.length,
-      theoreticalTotalQty,
-      realTotalQty,
-      varianceQty: realTotalQty - theoreticalTotalQty,
+      totalProducts: filteredRows.length,
+      theoreticalTotalQty: roundQty(theoreticalTotalQty, true),
+      realTotalQty: roundQty(realTotalQty, true),
+      varianceQty: roundQty(realTotalQty - theoreticalTotalQty, true),
       discrepancyCount,
       shortageCount,
       surplusCount,
       varianceValueXof,
     };
-  }, [comparisonRows]);
+  }, [filteredRows]);
 
-  const setProductRealQty = (productId: string, val: number) => {
-    const safe = Math.max(0, Number.isFinite(val) ? Math.round(val) : 0);
-    setCountedMap((prev) => ({ ...prev, [productId]: safe }));
+  const setProductRealQty = (product: Product, val: number) => {
+    const safe = Math.max(0, Number.isFinite(val) ? roundQty(val, Boolean(product.allowDecimal)) : 0);
+    setCountedMap((prev) => ({ ...prev, [product.productId]: safe }));
   };
 
   const resetAllCounts = () => {
@@ -136,11 +166,14 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
 
   const handleValidateInventory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canReconcile || comparisonRows.length === 0) return;
+    if (!canReconcile || filteredRows.length === 0) return;
+
+    const targetRows = filteredRows.slice(0, 200);
+    const targetWh = activeWarehouses.find((w) => w.warehouseId === warehouseFilter);
 
     setSubmitting(true);
     try {
-      const items: InventoryCountItem[] = comparisonRows.map((r) => ({
+      const items: InventoryCountItem[] = targetRows.map((r) => ({
         productId: r.product.productId,
         name: r.product.name,
         sku: r.product.sku,
@@ -157,13 +190,16 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
         notes,
         appliedToStock: applyToStock,
         items,
+        warehouseId: targetWh?.warehouseId,
+        warehouseName: targetWh?.name,
+        productsSnapshot: products,
       });
 
       setCountedMap({});
       setNotes('');
       onNotice(
         applyToStock
-          ? `Inventaire « ${saved.title} » clôturé et ${saved.discrepancyCount} stock(s) ajusté(s).`
+          ? `Inventaire « ${saved.title} » clôturé (${saved.totalProductsCount} réf., ${saved.discrepancyCount} ajustement(s)).`
           : `Inventaire « ${saved.title} » archivé sans modification de stock.`
       );
     } finally {
@@ -298,28 +334,55 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="Rechercher produit ou SKU..."
+                placeholder="Rechercher produit, SKU ou EAN..."
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
                 className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg"
               />
             </div>
             <select
               value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
+              onChange={(e) => {
+                setCategoryFilter(e.target.value);
+                setPage(1);
+              }}
               className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
             >
               {categories.map((c) => (
                 <option key={c} value={c}>
-                  {c === 'all' ? 'Toutes catégories' : c}
+                  {c === 'all' ? 'Tous rayons (inventaire tournant)' : c}
                 </option>
               ))}
             </select>
+            {activeWarehouses.length > 0 && (
+              <select
+                value={warehouseFilter}
+                onChange={(e) => {
+                  setWarehouseFilter(e.target.value);
+                  setCountedMap({});
+                  setPage(1);
+                }}
+                className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="all">Stock global</option>
+                {activeWarehouses.map((w) => (
+                  <option key={w.warehouseId} value={w.warehouseId}>
+                    {w.name} ({w.code})
+                  </option>
+                ))}
+              </select>
+            )}
             <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 checked={onlyDiscrepancies}
-                onChange={(e) => setOnlyDiscrepancies(e.target.checked)}
+                onChange={(e) => {
+                  setOnlyDiscrepancies(e.target.checked);
+                  setPage(1);
+                }}
                 className="w-3.5 h-3.5 accent-teal-700"
               />
               <span>Écarts uniquement</span>
@@ -327,13 +390,19 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
           </div>
 
           <span className="text-xs text-slate-500 tabular-nums">
-            {filteredRows.length} ligne(s) affichée(s)
+            {filteredRows.length} réf. · Page {safePage}/{totalPages}
           </span>
         </div>
 
+        {filteredRows.length > 200 && (
+          <div className="px-4 sm:px-5 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-900">
+            Inventaire tournant recommandé : plus de 200 articles dans le filtre actuel. Filtrez par rayon ou dépôt (max 200 réf. par session validée).
+          </div>
+        )}
+
         {/* Mobile physical count cards */}
         <div className="sm:hidden divide-y divide-slate-200">
-          {filteredRows.map(({ product, theoreticalQty, realQty, varianceQty, varianceValueXof }) => (
+          {pagedRows.map(({ product, theoreticalQty, realQty, varianceQty, varianceValueXof }) => (
             <div key={product.productId} className="p-4 space-y-2.5">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
@@ -341,7 +410,10 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
                     {product.name}
                   </div>
                   <div className="text-xs text-slate-500 font-mono">
-                    {product.sku} · Théorique : {theoreticalQty} {product.unit}
+                    {product.sku} · Théorique : {formatQty(theoreticalQty, product.unit)}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {formatPackagingSummary(product, theoreticalQty)}
                   </div>
                 </div>
                 <span
@@ -363,11 +435,11 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
 
               {canReconcile && (
                 <div className="flex items-center justify-between gap-3 pt-1">
-                  <span className="text-xs text-slate-600">Quantité réelle comptée :</span>
+                  <span className="text-xs text-slate-600">Quantité réelle ({product.unit}) :</span>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setProductRealQty(product.productId, realQty - 1)}
+                      onClick={() => setProductRealQty(product, realQty - 1)}
                       className="p-1.5 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
                       aria-label="Diminuer"
                     >
@@ -376,15 +448,16 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
                     <input
                       type="number"
                       min={0}
+                      step={product.allowDecimal ? 'any' : 1}
                       value={realQty}
                       onChange={(e) =>
-                        setProductRealQty(product.productId, Number(e.target.value))
+                        setProductRealQty(product, Number(e.target.value))
                       }
                       className="w-20 px-2 py-1 text-center font-mono text-sm font-semibold border border-slate-300 rounded-lg tabular-nums"
                     />
                     <button
                       type="button"
-                      onClick={() => setProductRealQty(product.productId, realQty + 1)}
+                      onClick={() => setProductRealQty(product, realQty + 1)}
                       className="p-1.5 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
                       aria-label="Augmenter"
                     >
@@ -395,7 +468,7 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
               )}
             </div>
           ))}
-          {filteredRows.length === 0 && (
+          {pagedRows.length === 0 && (
             <div className="py-10 text-center text-sm text-slate-500">
               Aucun article correspondant au filtre.
             </div>
@@ -416,24 +489,24 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {filteredRows.map(({ product, theoreticalQty, realQty, varianceQty, varianceValueXof }) => (
+              {pagedRows.map(({ product, theoreticalQty, realQty, varianceQty, varianceValueXof }) => (
                 <tr key={product.productId} className="hover:bg-slate-50">
                   <td className="py-3 px-4">
                     <div className="font-medium text-slate-900">{product.name}</div>
                     <div className="text-[11px] text-slate-500">
-                      {product.category} · {formatXof(product.purchasePriceXof)} / {product.unit}
+                      {product.category} · {formatPackagingSummary(product, theoreticalQty)}
                     </div>
                   </td>
                   <td className="py-3 px-4 font-mono text-xs text-slate-600">{product.sku}</td>
                   <td className="py-3 px-4 text-right font-mono text-xs text-slate-700 tabular-nums">
-                    {theoreticalQty} {product.unit}
+                    {formatQty(theoreticalQty, product.unit)}
                   </td>
                   <td className="py-3 px-4 text-right">
                     {canReconcile ? (
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => setProductRealQty(product.productId, realQty - 1)}
+                          onClick={() => setProductRealQty(product, realQty - 1)}
                           className="p-1 text-slate-600 border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
                           aria-label="Diminuer"
                         >
@@ -442,15 +515,16 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
                         <input
                           type="number"
                           min={0}
+                          step={product.allowDecimal ? 'any' : 1}
                           value={realQty}
                           onChange={(e) =>
-                            setProductRealQty(product.productId, Number(e.target.value))
+                            setProductRealQty(product, Number(e.target.value))
                           }
                           className="w-20 px-2 py-1 text-right font-mono text-xs font-semibold border border-slate-300 rounded tabular-nums"
                         />
                         <button
                           type="button"
-                          onClick={() => setProductRealQty(product.productId, realQty + 1)}
+                          onClick={() => setProductRealQty(product, realQty + 1)}
                           className="p-1 text-slate-600 border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
                           aria-label="Augmenter"
                         >
@@ -459,7 +533,7 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
                       </div>
                     ) : (
                       <span className="font-mono text-xs font-semibold tabular-nums">
-                        {realQty} {product.unit}
+                        {formatQty(realQty, product.unit)}
                       </span>
                     )}
                   </td>
@@ -492,7 +566,7 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
                   </td>
                 </tr>
               ))}
-              {filteredRows.length === 0 && (
+              {pagedRows.length === 0 && (
                 <tr>
                   <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
                     Aucun article correspondant au filtre.
@@ -502,6 +576,32 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
             </tbody>
           </table>
         </div>
+
+        {totalPages > 1 && (
+          <div className="px-4 py-3 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+            <span>
+              Page {safePage}/{totalPages} ({filteredRows.length} articles)
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="p-1.5 border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="p-1.5 border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Reconciliation footer form */}
         {canReconcile && products.length > 0 && (

@@ -179,17 +179,22 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, tenant, onClos
             </div>
 
             <div className="py-3 border-b border-dashed border-slate-300 space-y-2">
-              {sale.items.map((item) => (
-                <div key={item.productId} className="space-y-0.5">
+              {sale.items.map((item, idx) => (
+                <div key={`${item.productId}_${item.unitName || 'base'}_${idx}`} className="space-y-0.5">
                   <div className="font-medium text-slate-900">{item.name}</div>
                   <div className="flex justify-between text-[11px] text-slate-600 tabular-nums">
                     <span>
-                      {item.quantity} × {formatXof(item.unitPriceXof)}
+                      {item.quantity} {item.unitName || ''} × {formatXof(item.unitPriceXof)}
                     </span>
                     <span className="font-semibold text-slate-900">
                       {formatXof(item.lineTotalXof)}
                     </span>
                   </div>
+                  {item.conversionFactor && item.conversionFactor > 1 && item.baseQuantityDeducted && (
+                    <div className="text-[10px] text-slate-500 tabular-nums">
+                      Équivalent stock : {item.baseQuantityDeducted} {item.baseUnitName || 'u.'}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
