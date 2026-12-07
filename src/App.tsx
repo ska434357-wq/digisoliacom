@@ -154,6 +154,16 @@ export default function App() {
         } else {
           setMode('launcher');
         }
+      } catch (err) {
+        console.warn("Erreur d'initialisation du profil utilisateur :", err);
+        setPendingCodeError(
+          !nextUser.emailVerified
+            ? 'Veuillez vérifier votre adresse e-mail Google avant d’accéder à votre espace.'
+            : err instanceof Error
+            ? err.message
+            : 'Impossible de charger votre profil utilisateur.'
+        );
+        setMode('launcher');
       } finally {
         setAuthReady(true);
       }
@@ -187,6 +197,7 @@ export default function App() {
 
   const [activeMemberDoc, setActiveMemberDoc] = useState<TenantMember | null>(null);
   const [memberResolved, setMemberResolved] = useState(false);
+  const [tenantResolved, setTenantResolved] = useState(false);
 
   // Authoritative member check FIRST — never attach tenant listeners if membership is missing or suspended
   useEffect(() => {
@@ -194,6 +205,7 @@ export default function App() {
       setActiveTenant(null);
       setActiveMemberDoc(null);
       setMemberResolved(false);
+      setTenantResolved(false);
       return;
     }
 
@@ -270,14 +282,24 @@ export default function App() {
       activeMemberDoc.status !== 'active'
     ) {
       setActiveTenant(null);
+      setTenantResolved(false);
       return;
     }
+    setTenantResolved(false);
     const unsubTenant = subscribeTenantById(selectedTenantId, (tenant) => {
       setActiveTenant(tenant);
+      setTenantResolved(true);
       if (tenant) {
         const host = `${tenant.slug}.digisolia.com`;
         setRequestedHost(host);
         updateUrlHost(host);
+      } else {
+        setPendingCodeError("Cet espace commerce est introuvable ou a été supprimé.");
+        setSelectedTenantId('');
+        setMode('launcher');
+        setRequestedHost('app.digisolia.com');
+        updateUrlHost('app.digisolia.com');
+        updateUserActiveTenant(user.uid, '', '').catch(() => {});
       }
     });
     return () => {
@@ -340,7 +362,7 @@ export default function App() {
           onSwitchToLauncher={handleSwitchLauncher}
           onOpenTenant={handleOpenTenant}
         />
-      ) : mode === 'tenant' && (!memberResolved || (activeMembership && !activeTenant)) ? (
+      ) : mode === 'tenant' && (!memberResolved || (activeMembership && !tenantResolved && !activeTenant)) ? (
         <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
           <div className="text-center space-y-2">
             <div className="font-display font-bold text-lg text-slate-900">DIGISOLIA CLOUD</div>

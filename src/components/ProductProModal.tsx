@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Layers, Plus, Tag, Trash2, X } from 'lucide-react';
+import { Layers, Plus, ScanBarcode, Tag, Trash2, X } from 'lucide-react';
 import {
   PriceTier,
   Product,
@@ -14,10 +14,13 @@ import {
   formatQty,
 } from '../lib/quincaillerieEngine';
 import { saveProduct } from '../services/digisoliaService';
+import { unlockPosAudio } from '../lib/posAudio';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
 
 interface ProductProModalProps {
   tenantId: string;
   initialProduct: Product | null;
+  initialBarcode?: string;
   warehouses: Warehouse[];
   onClose: () => void;
   onSaved: (message: string) => void;
@@ -26,15 +29,23 @@ interface ProductProModalProps {
 export const ProductProModal: React.FC<ProductProModalProps> = ({
   tenantId,
   initialProduct,
+  initialBarcode,
   warehouses,
   onClose,
   onSaved,
 }) => {
   const isEdit = Boolean(initialProduct);
+  const cleanedInitialBarcode = (initialBarcode || '').trim();
+  const suggestedSkuFromBarcode = cleanedInitialBarcode
+    ? `ART-${cleanedInitialBarcode.slice(-6).toUpperCase().replace(/[^A-Z0-9-]/g, '')}`
+    : '';
 
   const [name, setName] = useState(initialProduct?.name || '');
-  const [sku, setSku] = useState(initialProduct?.sku || '');
-  const [barcode, setBarcode] = useState(initialProduct?.barcode || '');
+  const [sku, setSku] = useState(initialProduct?.sku || suggestedSkuFromBarcode);
+  const [barcode, setBarcode] = useState(initialProduct?.barcode || cleanedInitialBarcode);
+  const [scannerTarget, setScannerTarget] = useState<
+    null | { kind: 'main' } | { kind: 'pack'; idx: number }
+  >(null);
   const [brand, setBrand] = useState(initialProduct?.brand || '');
   const [category, setCategory] = useState(
     initialProduct?.category || HARDWARE_CATEGORIES[0]
@@ -252,14 +263,28 @@ export const ProductProModal: React.FC<ProductProModalProps> = ({
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Code-barres principal (EAN)
                 </label>
-                <input
-                  type="text"
-                  maxLength={64}
-                  placeholder="Optionnel"
-                  value={barcode}
-                  onChange={(e) => setBarcode(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
-                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    maxLength={64}
+                    placeholder="Scanner ou saisir..."
+                    value={barcode}
+                    onChange={(e) => setBarcode(e.target.value)}
+                    className="flex-1 min-w-0 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockPosAudio();
+                      setScannerTarget({ kind: 'main' });
+                    }}
+                    title="Scanner le code-barres avec la caméra du téléphone"
+                    aria-label="Scanner le code-barres principal"
+                    className="p-2 text-teal-700 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 cursor-pointer shrink-0"
+                  >
+                    <ScanBarcode className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -507,14 +532,28 @@ export const ProductProModal: React.FC<ProductProModalProps> = ({
                         <label className="block text-[11px] text-slate-500 mb-1">
                           Code-barres unité
                         </label>
-                        <input
-                          type="text"
-                          maxLength={64}
-                          placeholder="EAN pack"
-                          value={pu.barcode || ''}
-                          onChange={(e) => updatePackUnit(idx, { barcode: e.target.value })}
-                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                        />
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            maxLength={64}
+                            placeholder="EAN pack"
+                            value={pu.barcode || ''}
+                            onChange={(e) => updatePackUnit(idx, { barcode: e.target.value })}
+                            className="flex-1 min-w-0 px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              unlockPosAudio();
+                              setScannerTarget({ kind: 'pack', idx });
+                            }}
+                            title="Scanner le code-barres de ce conditionnement"
+                            aria-label="Scanner le code-barres du conditionnement"
+                            className="p-1.5 text-teal-700 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 cursor-pointer shrink-0"
+                          >
+                            <ScanBarcode className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                       <div className="sm:col-span-1 flex justify-end">
                         <button
@@ -671,6 +710,35 @@ export const ProductProModal: React.FC<ProductProModalProps> = ({
           </div>
         </form>
       </div>
+
+      {scannerTarget && (
+        <BarcodeScannerModal
+          mode="capture"
+          title={
+            scannerTarget.kind === 'main'
+              ? 'Scanner le code-barres produit'
+              : 'Scanner le code-barres du pack'
+          }
+          subtitle="Le code capturé remplira automatiquement la fiche article"
+          onCaptureCode={(code) => {
+            const cleaned = code.trim().slice(0, 64);
+            if (scannerTarget.kind === 'main') {
+              setBarcode(cleaned);
+              if (!sku.trim()) {
+                const suffix = cleaned
+                  .slice(-6)
+                  .toUpperCase()
+                  .replace(/[^A-Z0-9-]/g, '');
+                if (suffix) setSku(`ART-${suffix}`);
+              }
+            } else {
+              updatePackUnit(scannerTarget.idx, { barcode: cleaned });
+            }
+            setScannerTarget(null);
+          }}
+          onClose={() => setScannerTarget(null)}
+        />
+      )}
     </div>
   );
 };

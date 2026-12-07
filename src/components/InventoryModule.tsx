@@ -11,6 +11,7 @@ import {
   Minus,
   Plus,
   RotateCcw,
+  ScanBarcode,
   Search,
   X,
 } from 'lucide-react';
@@ -30,6 +31,8 @@ import {
   roundQty,
 } from '../lib/quincaillerieEngine';
 import { commitInventorySession } from '../services/digisoliaService';
+import { playScanBeep, unlockPosAudio } from '../lib/posAudio';
+import { BarcodeScanOutcome, BarcodeScannerModal } from './BarcodeScannerModal';
 
 interface InventoryModuleProps {
   tenant: Tenant;
@@ -70,6 +73,9 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
   const [applyToStock, setApplyToStock] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [selectedSession, setSelectedSession] = useState<InventorySession | null>(null);
+  const [showScanner, setShowScanner] = useState(false);
+  const countedMapRef = React.useRef(countedMap);
+  countedMapRef.current = countedMap;
 
   const activeWarehouses = useMemo(
     () => warehouses.filter((w) => w.active),
@@ -164,6 +170,87 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
     setCountedMap({});
   };
 
+  const handleInventoryScan = (rawCode: string): BarcodeScanOutcome => {
+    const q = rawCode.trim().toLowerCase();
+    if (!q) {
+      return { ok: false, message: 'Code-barres vide.' };
+    }
+
+    let matchedProduct: Product | undefined;
+    let incrementBase = 1;
+    let unitLabel = '';
+
+    for (const p of products) {
+      const pack = (p.packUnits || []).find(
+        (u) => (u.barcode || '').trim().toLowerCase() === q
+      );
+      if (pack) {
+        matchedProduct = p;
+        incrementBase = pack.factor > 0 ? pack.factor : 1;
+        unitLabel = pack.unitName;
+        break;
+      }
+    }
+
+    if (!matchedProduct) {
+      matchedProduct = products.find(
+        (p) =>
+          p.sku.trim().toLowerCase() === q ||
+          (p.barcode || '').trim().toLowerCase() === q
+      );
+      if (matchedProduct) {
+        unitLabel = matchedProduct.unit;
+      }
+    }
+
+    if (!matchedProduct) {
+      return {
+        ok: false,
+        message: `Aucun article trouvé pour « ${rawCode.trim()} ».`,
+      };
+    }
+
+    const baseCurrent =
+      typeof countedMapRef.current[matchedProduct.productId] === 'number'
+        ? countedMapRef.current[matchedProduct.productId]
+        : 0;
+    const nextRealQty = roundQty(
+      baseCurrent + incrementBase,
+      Boolean(matchedProduct.allowDecimal)
+    );
+
+    countedMapRef.current = {
+      ...countedMapRef.current,
+      [matchedProduct.productId]: nextRealQty,
+    };
+    setCountedMap((prev) => {
+      const prevVal = typeof prev[matchedProduct!.productId] === 'number' ? prev[matchedProduct!.productId] : 0;
+      return {
+        ...prev,
+        [matchedProduct!.productId]: roundQty(
+          prevVal + incrementBase,
+          Boolean(matchedProduct!.allowDecimal)
+        ),
+      };
+    });
+
+    const theoreticalQty =
+      warehouseFilter === 'all'
+        ? matchedProduct.stockQuantity
+        : getWarehouseProductStock(matchedProduct, warehouseFilter);
+
+    return {
+      ok: true,
+      message: `+${unitLabel} compté`,
+      productName: matchedProduct.name,
+      unitLabel,
+      detailText: `Compté : ${formatQty(nextRealQty, matchedProduct.unit)} · Théorique : ${formatQty(
+        theoreticalQty,
+        matchedProduct.unit
+      )}`,
+    };
+  };
+
   const handleValidateInventory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canReconcile || filteredRows.length === 0) return;
@@ -252,16 +339,31 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
             Comparez les quantités réelles comptées en rayon au stock théorique système et validez les écarts.
           </p>
         </div>
-        {Object.keys(countedMap).length > 0 && (
-          <button
-            type="button"
-            onClick={resetAllCounts}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Réinitialiser les comptages
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {canReconcile && products.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                unlockPosAudio();
+                setShowScanner(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
+            >
+              <ScanBarcode className="w-4 h-4" />
+              Scanner en rayon
+            </button>
+          )}
+          {Object.keys(countedMap).length > 0 && (
+            <button
+              type="button"
+              onClick={resetAllCounts}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Réinitialiser les comptages
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Live Comparison Summary KPIs */}
@@ -334,11 +436,22 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="Rechercher produit, SKU ou EAN..."
+                placeholder="Rechercher ou scanner SKU / EAN..."
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value);
                   setPage(1);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && search.trim() && canReconcile) {
+                    e.preventDefault();
+                    const res = handleInventoryScan(search);
+                    if (res.ok) {
+                      playScanBeep('success');
+                      setSearch('');
+                      setPage(1);
+                    }
+                  }
                 }}
                 className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg"
               />
@@ -402,12 +515,17 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
 
         {/* Mobile physical count cards */}
         <div className="sm:hidden divide-y divide-slate-200">
-          {pagedRows.map(({ product, theoreticalQty, realQty, varianceQty, varianceValueXof }) => (
+          {pagedRows.map(({ product, theoreticalQty, realQty, varianceQty, varianceValueXof, isModified }) => (
             <div key={product.productId} className="p-4 space-y-2.5">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-sm font-semibold text-slate-900 truncate">
                     {product.name}
+                    {isModified && (
+                      <span className="ml-1.5 text-[11px] font-medium text-teal-700">
+                        · Compté
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-slate-500 font-mono">
                     {product.sku} · Théorique : {formatQty(theoreticalQty, product.unit)}
@@ -489,10 +607,17 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {pagedRows.map(({ product, theoreticalQty, realQty, varianceQty, varianceValueXof }) => (
-                <tr key={product.productId} className="hover:bg-slate-50">
+              {pagedRows.map(({ product, theoreticalQty, realQty, varianceQty, varianceValueXof, isModified }) => (
+                <tr key={product.productId} className={isModified ? 'bg-teal-50/35 hover:bg-teal-50/60' : 'hover:bg-slate-50'}>
                   <td className="py-3 px-4">
-                    <div className="font-medium text-slate-900">{product.name}</div>
+                    <div className="font-medium text-slate-900">
+                      {product.name}
+                      {isModified && (
+                        <span className="ml-2 text-[11px] font-medium text-teal-700">
+                          · Compté
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[11px] text-slate-500">
                       {product.category} · {formatPackagingSummary(product, theoreticalQty)}
                     </div>
@@ -813,6 +938,27 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal Scanner Caméra Inventaire */}
+      {showScanner && (
+        <BarcodeScannerModal
+          title="Scanner pour l’inventaire"
+          subtitle="Chaque scan ajoute +1 unité (ou le facteur du carton) au stock réel"
+          summaryLabel="Références comptées"
+          summaryValue={`${Object.keys(countedMap).length} article(s)`}
+          proceedLabel="Voir le récapitulatif"
+          proceedDisabled={false}
+          submitButtonLabel="Compter"
+          onScanCode={handleInventoryScan}
+          onProceedToCheckout={() => setShowScanner(false)}
+          onSearchFallback={(code) => {
+            setShowScanner(false);
+            setSearch(code);
+            setPage(1);
+          }}
+          onClose={() => setShowScanner(false)}
+        />
       )}
     </div>
   );

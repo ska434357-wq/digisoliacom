@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -16,6 +16,7 @@ import {
   Copy,
   CreditCard,
   FileSpreadsheet,
+  FileText,
   Headphones,
   KeyRound,
   LayoutDashboard,
@@ -27,6 +28,7 @@ import {
   Printer,
   Receipt,
   RefreshCw,
+  ScanBarcode,
   Search,
   Settings,
   ShoppingCart,
@@ -126,8 +128,14 @@ import {
 import {
   isPosSoundEnabled,
   playAddToCartBeep,
+  playScanBeep,
   setPosSoundEnabled,
+  unlockPosAudio,
 } from '../lib/posAudio';
+import {
+  loadStoreFiscalProfile,
+  saveStoreFiscalProfile,
+} from '../lib/fiscalSettings';
 import {
   ResolvedUnitOption,
   formatPackagingSummary,
@@ -140,6 +148,7 @@ import {
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { signOutUser } from '../lib/firebase';
 import { AccountingModule } from './AccountingModule';
+import { BarcodeScanOutcome, BarcodeScannerModal } from './BarcodeScannerModal';
 import { CsvImportModal } from './CsvImportModal';
 import { DashboardView } from './DashboardView';
 import { InventoryModule } from './InventoryModule';
@@ -180,7 +189,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
   onSwitchWorkspace,
   onOpenSuperAdmin,
 }) => {
-  const perms = ROLE_MODULES[membership.role];
+  const perms = ROLE_MODULES[membership.role] || ROLE_MODULES.cashier;
   const { isOnline, simulatedOffline, setSimulatedOffline } = useOnlineStatus();
 
   const defaultTab: ModuleTab = perms.pos && membership.role === 'cashier' ? 'pos' : 'dashboard';
@@ -244,6 +253,9 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
   const [tenderedXof, setTenderedXof] = useState(0);
   const [posBusy, setPosBusy] = useState(false);
   const [receiptSale, setReceiptSale] = useState<Sale | null>(null);
+  const [receiptViewMode, setReceiptViewMode] = useState<'ticket' | 'invoice'>('ticket');
+  const [showCameraScanner, setShowCameraScanner] = useState(false);
+  const checkoutPanelRef = useRef<HTMLDivElement | null>(null);
 
   // Catalog search/pagination & modals
   const [prodSearch, setProdSearch] = useState('');
@@ -251,6 +263,8 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
   const [prodPage, setProdPage] = useState(1);
   const [showProductModal, setShowProductModal] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [prefillBarcode, setPrefillBarcode] = useState('');
+  const [showCatalogScanner, setShowCatalogScanner] = useState(false);
   const [showCsvImportModal, setShowCsvImportModal] = useState(false);
   const [seedBusy, setSeedBusy] = useState(false);
 
@@ -320,6 +334,9 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
     address: tenant.address,
     syncEnabled: tenant.syncEnabled,
   });
+  const [fiscalForm, setFiscalForm] = useState(() =>
+    loadStoreFiscalProfile(tenant.tenantId)
+  );
 
   useEffect(() => {
     setStoreForm({
@@ -329,6 +346,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
       address: tenant.address,
       syncEnabled: tenant.syncEnabled,
     });
+    setFiscalForm(loadStoreFiscalProfile(tenant.tenantId));
   }, [tenant]);
 
   const isTenantSuspended = tenant.status === 'suspended' || membership.status === 'suspended';
@@ -337,15 +355,19 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
   useEffect(() => {
     let active = true;
     (async () => {
-      const [cachedProds, cachedCusts, queued] = await Promise.all([
-        getCachedTenantProducts(tenant.tenantId),
-        getCachedTenantCustomers(tenant.tenantId),
-        listPendingOfflineSales(tenant.tenantId),
-      ]);
-      if (!active) return;
-      if (cachedProds.length > 0) setProducts((prev) => (prev.length === 0 ? cachedProds : prev));
-      if (cachedCusts.length > 0) setCustomers((prev) => (prev.length === 0 ? cachedCusts : prev));
-      setOfflineQueue(queued);
+      try {
+        const [cachedProds, cachedCusts, queued] = await Promise.all([
+          getCachedTenantProducts(tenant.tenantId).catch(() => []),
+          getCachedTenantCustomers(tenant.tenantId).catch(() => []),
+          listPendingOfflineSales(tenant.tenantId).catch(() => []),
+        ]);
+        if (!active) return;
+        if (cachedProds.length > 0) setProducts((prev) => (prev.length === 0 ? cachedProds : prev));
+        if (cachedCusts.length > 0) setCustomers((prev) => (prev.length === 0 ? cachedCusts : prev));
+        setOfflineQueue(queued);
+      } catch {
+        // Ignore IndexedDB unavailability in restricted environments
+      }
     })();
     return () => {
       active = false;
@@ -653,9 +675,18 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
     }, 0);
   };
 
-  const addToCart = (product: Product, forcedUnit?: ResolvedUnitOption) => {
+  const addToCart = (
+    product: Product,
+    forcedUnit?: ResolvedUnitOption,
+    options?: { silentAudio?: boolean }
+  ): BarcodeScanOutcome => {
     const available = getAvailablePosStock(product);
-    if (available <= 0) return;
+    if (available <= 0) {
+      return {
+        ok: false,
+        message: `Stock épuisé pour ${product.name}.`,
+      };
+    }
 
     const saleUnits = getProductUnitOptions(product, 'sale');
     const chosenUnit = forcedUnit || saleUnits[0];
@@ -664,8 +695,9 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
     const usedInCart = getCartBaseUsedForProduct(cart, product.productId);
     const remainingBase = Math.max(0, available - usedInCart);
     if (remainingBase <= 0) {
-      setSyncNotice(`Stock maximum atteint pour ${product.name}.`);
-      return;
+      const msg = `Stock maximum atteint pour ${product.name}.`;
+      setSyncNotice(msg);
+      return { ok: false, message: msg };
     }
 
     let stepQty = 1;
@@ -673,14 +705,17 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
       if (chosenUnit.isBase && product.allowDecimal && remainingBase > 0) {
         stepQty = roundQty(remainingBase, true);
       } else {
-        setSyncNotice(
-          `Stock insuffisant pour ajouter 1 ${chosenUnit.unitName} (${chosenUnit.factor} ${product.unit} requis, ${formatQty(remainingBase, product.unit)} disponible).`
-        );
-        return;
+        const msg = `Stock insuffisant pour ajouter 1 ${chosenUnit.unitName} (${chosenUnit.factor} ${product.unit} requis, ${formatQty(remainingBase, product.unit)} disponible).`;
+        setSyncNotice(msg);
+        return { ok: false, message: msg };
       }
     }
 
-    playAddToCartBeep();
+    if (!options?.silentAudio) {
+      playAddToCartBeep();
+    }
+
+    const effective = resolveEffectiveSaleUnitPrice(product, chosenUnit, stepQty);
 
     setCart((prev) => {
       const idx = prev.findIndex((i) => i.key === lineKey);
@@ -697,6 +732,65 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
       }
       return [...prev, { key: lineKey, product, unitOption: chosenUnit, quantity: stepQty }];
     });
+
+    return {
+      ok: true,
+      message: `${product.name} ajouté au ticket.`,
+      productName: product.name,
+      unitLabel: chosenUnit.unitName,
+      priceXof: effective.unitPriceXof,
+    };
+  };
+
+  const handleScannedBarcode = (
+    rawCode: string,
+    options?: { silent?: boolean }
+  ): BarcodeScanOutcome => {
+    const q = rawCode.trim().toLowerCase();
+    if (!q) {
+      return { ok: false, message: 'Code-barres vide.' };
+    }
+
+    // 1) Check pack unit barcodes first (ex: carton / paquet / sac)
+    for (const p of products) {
+      if (!p.active) continue;
+      const packMatch = (p.packUnits || []).find(
+        (u) => u.saleAllowed !== false && (u.barcode || '').trim().toLowerCase() === q
+      );
+      if (packMatch) {
+        const opt = getProductUnitOptions(p, 'sale').find(
+          (o) => o.unitId === packMatch.unitId
+        );
+        const outcome = addToCart(p, opt, { silentAudio: true });
+        if (!options?.silent) {
+          playScanBeep(outcome.ok ? 'success' : 'alert');
+        }
+        return outcome;
+      }
+    }
+
+    // 2) Exact SKU or main EAN barcode match
+    const exactMatch = products.find(
+      (p) =>
+        p.active &&
+        (p.sku.trim().toLowerCase() === q ||
+          (p.barcode || '').trim().toLowerCase() === q)
+    );
+    if (exactMatch) {
+      const outcome = addToCart(exactMatch, undefined, { silentAudio: true });
+      if (!options?.silent) {
+        playScanBeep(outcome.ok ? 'success' : 'alert');
+      }
+      return outcome;
+    }
+
+    if (!options?.silent) {
+      playScanBeep('alert');
+    }
+    return {
+      ok: false,
+      message: `Aucun article actif trouvé pour « ${rawCode.trim()} ».`,
+    };
   };
 
   const setCartLineQuantity = (lineKey: string, rawQty: number) => {
@@ -889,6 +983,12 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
       setDiscountXof(0);
       setPaymentRef('');
       setTenderedXof(0);
+    } catch (error) {
+      setSyncNotice(
+        error instanceof Error
+          ? `Erreur lors de la validation de la vente : ${error.message}`
+          : 'Impossible de valider la vente pour le moment.'
+      );
     } finally {
       setPosBusy(false);
     }
@@ -1317,58 +1417,51 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                 >
                   <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                      <div className="relative flex-1 min-w-0">
-                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          value={posSearch}
-                          onChange={(e) => {
-                            setPosSearch(e.target.value);
-                            setPosPage(1);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && posSearch.trim()) {
-                              e.preventDefault();
-                              const q = posSearch.trim().toLowerCase();
-                              // 1) Check pack unit barcodes first (ex: scan d'un code carton)
-                              for (const p of products) {
-                                if (!p.active || getAvailablePosStock(p) <= 0) continue;
-                                const packMatch = (p.packUnits || []).find(
-                                  (u) =>
-                                    u.saleAllowed !== false &&
-                                    (u.barcode || '').toLowerCase() === q
-                                );
-                                if (packMatch) {
-                                  const opt = getProductUnitOptions(p, 'sale').find(
-                                    (o) => o.unitId === packMatch.unitId
-                                  );
-                                  addToCart(p, opt);
+                      <div className="flex items-center gap-2 flex-1 min-w-0">
+                        <div className="relative flex-1 min-w-0">
+                          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={posSearch}
+                            onChange={(e) => {
+                              setPosSearch(e.target.value);
+                              setPosPage(1);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && posSearch.trim()) {
+                                e.preventDefault();
+                                const matched = handleScannedBarcode(posSearch);
+                                if (matched.ok) {
                                   setPosSearch('');
                                   return;
                                 }
+                                if (
+                                  filteredPosProducts.length === 1 &&
+                                  getAvailablePosStock(filteredPosProducts[0]) > 0
+                                ) {
+                                  addToCart(filteredPosProducts[0]);
+                                  setPosSearch('');
+                                }
                               }
-                              // 2) Exact SKU or main EAN barcode
-                              const exactMatch = filteredPosProducts.find(
-                                (p) =>
-                                  getAvailablePosStock(p) > 0 &&
-                                  (p.sku.toLowerCase() === q ||
-                                    (p.barcode || '').toLowerCase() === q)
-                              );
-                              const target =
-                                exactMatch ||
-                                (filteredPosProducts.length === 1 &&
-                                getAvailablePosStock(filteredPosProducts[0]) > 0
-                                  ? filteredPosProducts[0]
-                                  : null);
-                              if (target) {
-                                addToCart(target);
-                                setPosSearch('');
-                              }
-                            }
+                            }}
+                            placeholder="Nom, marque, SKU ou code-barres..."
+                            className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
+                          />
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isTenantSuspended}
+                          onClick={() => {
+                            unlockPosAudio();
+                            setShowCameraScanner(true);
                           }}
-                          placeholder="Nom, marque, SKU ou scanner code-barres (Entrée)..."
-                          className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
-                        />
+                          title="Scanner un code-barres avec la caméra du téléphone"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <ScanBarcode className="w-4 h-4" />
+                          <span>Scanner</span>
+                        </button>
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
@@ -1590,23 +1683,35 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
 
                 {/* Right: Multi-Unit Ticket / Panier */}
                 <div
+                  ref={checkoutPanelRef}
                   className={`lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 lg:sticky lg:top-20 ${
                     posMobilePane === 'cart' ? 'block' : 'hidden lg:block'
                   }`}
                 >
-                  <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
                     <h2 className="text-base font-display font-bold text-slate-900">
                       Ticket en cours
                     </h2>
-                    {cart.length > 0 && (
+                    <div className="flex items-center gap-2.5">
                       <button
                         type="button"
-                        onClick={() => setCart([])}
-                        className="text-xs text-rose-700 hover:underline cursor-pointer"
+                        disabled={isTenantSuspended}
+                        onClick={() => setShowCameraScanner(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 disabled:opacity-50 cursor-pointer"
                       >
-                        Vider
+                        <ScanBarcode className="w-3.5 h-3.5" />
+                        Scanner
                       </button>
-                    )}
+                      {cart.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setCart([])}
+                          className="text-xs text-rose-700 hover:underline cursor-pointer"
+                        >
+                          Vider
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {/* Customer select */}
@@ -1896,7 +2001,21 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                     type="button"
                     disabled={isTenantSuspended}
                     onClick={() => {
+                      unlockPosAudio();
+                      setShowCatalogScanner(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                  >
+                    <ScanBarcode className="w-3.5 h-3.5 text-teal-700" />
+                    Scanner pour ajouter
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isTenantSuspended}
+                    onClick={() => {
                       setEditingProduct(null);
+                      setPrefillBarcode('');
                       setShowProductModal(true);
                     }}
                     className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-50 cursor-pointer"
@@ -2241,14 +2360,30 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                             {s.syncOrigin === 'offline_queue' ? 'File locale' : 'Synchronisé'}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setReceiptSale(s)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-teal-700 border border-teal-200 rounded-lg hover:bg-teal-50 cursor-pointer shrink-0"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                          Ticket
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReceiptViewMode('ticket');
+                              setReceiptSale(s);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-teal-700 border border-teal-200 rounded-lg hover:bg-teal-50 cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            Ticket
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReceiptViewMode('invoice');
+                              setReceiptSale(s);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            Facture
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -2307,14 +2442,30 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                             {formatXof(s.totalXof)}
                           </td>
                           <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => setReceiptSale(s)}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-900 cursor-pointer"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                              Ticket
-                            </button>
+                            <div className="inline-flex items-center gap-3">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReceiptViewMode('ticket');
+                                  setReceiptSale(s);
+                                }}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-900 cursor-pointer"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                Ticket
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReceiptViewMode('invoice');
+                                  setReceiptSale(s);
+                                }}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-900 cursor-pointer"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                                Facture
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -3085,7 +3236,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                   Paramètres du commerce
                 </h1>
                 <p className="mt-1 text-sm text-slate-600">
-                  Informations affichées sur les tickets 80mm et synchronisation hors-ligne.
+                  Informations affichées sur les tickets 80mm, les factures A4 et la synchronisation hors-ligne.
                 </p>
               </div>
 
@@ -3093,7 +3244,8 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                 onSubmit={async (e) => {
                   e.preventDefault();
                   await updateTenantSettings(tenant.tenantId, storeForm);
-                  setSyncNotice('Paramètres de l’entreprise mis à jour.');
+                  saveStoreFiscalProfile(tenant.tenantId, fiscalForm);
+                  setSyncNotice('Paramètres de l’entreprise et mentions facture mis à jour.');
                 }}
                 className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4"
               >
@@ -3142,6 +3294,57 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                     type="text"
                     value={storeForm.address}
                     onChange={(e) => setStoreForm({ ...storeForm, address: e.target.value })}
+                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      IFU (Facture A4)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: 00123456A"
+                      value={fiscalForm.ifu}
+                      onChange={(e) => setFiscalForm({ ...fiscalForm, ifu: e.target.value })}
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      RCCM (Facture A4)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: BF-OUA-2026-B..."
+                      value={fiscalForm.rccm}
+                      onChange={(e) => setFiscalForm({ ...fiscalForm, rccm: e.target.value })}
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Régime fiscal
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="CME / RSI / Réel..."
+                      value={fiscalForm.regime}
+                      onChange={(e) => setFiscalForm({ ...fiscalForm, regime: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Pied de facture A4 (garantie / conditions)
+                  </label>
+                  <input
+                    type="text"
+                    value={fiscalForm.invoiceFooter}
+                    onChange={(e) =>
+                      setFiscalForm({ ...fiscalForm, invoiceFooter: e.target.value })
+                    }
                     className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -3289,8 +3492,12 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
         <ProductProModal
           tenantId={tenant.tenantId}
           initialProduct={editingProduct}
+          initialBarcode={editingProduct ? undefined : prefillBarcode}
           warehouses={warehouses}
-          onClose={() => setShowProductModal(false)}
+          onClose={() => {
+            setShowProductModal(false);
+            setPrefillBarcode('');
+          }}
           onSaved={setSyncNotice}
         />
       )}
@@ -3588,12 +3795,88 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Modal Ticket de caisse 80mm */}
+      {/* Modal Scanner Caméra Code-barres / QR (Caisse POS) */}
+      {showCameraScanner && (
+        <BarcodeScannerModal
+          cartCount={cart.length}
+          cartTotalXof={cartTotal}
+          onScanCode={(code) => handleScannedBarcode(code, { silent: true })}
+          onSoundChange={setPosSound}
+          onCreateProductFromCode={
+            perms.products && !isTenantSuspended
+              ? (code) => {
+                  setShowCameraScanner(false);
+                  setEditingProduct(null);
+                  setPrefillBarcode(code.trim());
+                  setShowProductModal(true);
+                }
+              : undefined
+          }
+          onProceedToCheckout={() => {
+            setShowCameraScanner(false);
+            setPosMobilePane('cart');
+            setTimeout(() => {
+              checkoutPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 80);
+          }}
+          onSearchFallback={(code) => {
+            setShowCameraScanner(false);
+            setPosMobilePane('catalog');
+            setPosSearch(code);
+            setPosPage(1);
+          }}
+          onClose={() => setShowCameraScanner(false)}
+        />
+      )}
+
+      {/* Modal Scanner Caméra pour ajouter / retrouver un produit au catalogue */}
+      {showCatalogScanner && (
+        <BarcodeScannerModal
+          mode="capture"
+          title="Scanner un nouveau produit"
+          subtitle="Scannez le code-barres avec votre téléphone pour préremplir la fiche article"
+          onSoundChange={setPosSound}
+          onCaptureCode={(rawCode) => {
+            const cleaned = rawCode.trim();
+            const q = cleaned.toLowerCase();
+            setShowCatalogScanner(false);
+            if (!cleaned) return;
+            const existing = products.find(
+              (p) =>
+                p.sku.trim().toLowerCase() === q ||
+                (p.barcode || '').trim().toLowerCase() === q ||
+                (p.packUnits || []).some((u) => (u.barcode || '').trim().toLowerCase() === q)
+            );
+            if (existing) {
+              setEditingProduct(existing);
+              setPrefillBarcode('');
+              setShowProductModal(true);
+              setSyncNotice(
+                `Article existant détecté : ${existing.name}. Vous pouvez consulter ou modifier sa fiche.`
+              );
+              return;
+            }
+            setEditingProduct(null);
+            setPrefillBarcode(cleaned);
+            setShowProductModal(true);
+          }}
+          onClose={() => setShowCatalogScanner(false)}
+        />
+      )}
+
+      {/* Modal Ticket de caisse & Facture A4 */}
       {receiptSale && (
         <ReceiptModal
           sale={receiptSale}
           tenant={tenant}
-          onClose={() => setReceiptSale(null)}
+          customer={
+            customers.find((c) => c.customerId === receiptSale.customerId) || null
+          }
+          initialView={receiptViewMode}
+          onClose={() => {
+            setReceiptSale(null);
+            setReceiptViewMode('ticket');
+          }}
         />
       )}
     </div>

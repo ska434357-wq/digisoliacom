@@ -1,6 +1,6 @@
 {
   "name": "DIGISOLIA CLOUD",
   "description": "Plateforme SaaS multi-commerces et caisse hors-ligne pour le Burkina Faso : gestion centralisée, sous-domaines, stocks, ventes Mobile Money et synchronisation IndexedDB.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

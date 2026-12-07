@@ -11,6 +11,7 @@ import {
   PackagePlus,
   Plus,
   RotateCcw,
+  ScanBarcode,
   Search,
   Trash2,
   Undo2,
@@ -43,6 +44,8 @@ import {
   saveWarehouse,
   transferStockBetweenWarehouses,
 } from '../services/digisoliaService';
+import { playScanBeep, unlockPosAudio } from '../lib/posAudio';
+import { BarcodeScanOutcome, BarcodeScannerModal } from './BarcodeScannerModal';
 
 interface QuincaillerieStockModuleProps {
   tenant: Tenant;
@@ -92,6 +95,9 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
   const [recSearch, setRecSearch] = useState('');
   const [recLines, setRecLines] = useState<ReceptionLineDraft[]>([]);
   const [recBusy, setRecBusy] = useState(false);
+  const [showRecScanner, setShowRecScanner] = useState(false);
+  const recLinesRef = React.useRef(recLines);
+  recLinesRef.current = recLines;
 
   // Dépôts & Transferts state
   const [whForm, setWhForm] = useState({ name: '', code: 'DEP-02', location: '' });
@@ -178,6 +184,93 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
       ];
     });
     setRecSearch('');
+  };
+
+  const handleReceptionScan = (rawCode: string): BarcodeScanOutcome => {
+    const q = rawCode.trim().toLowerCase();
+    if (!q) {
+      return { ok: false, message: 'Code-barres vide.' };
+    }
+
+    let matchedProduct: Product | undefined;
+    let chosenUnitName = '';
+    let chosenFactor = 1;
+
+    for (const p of products) {
+      const pack = (p.packUnits || []).find(
+        (u) => u.purchaseAllowed !== false && (u.barcode || '').trim().toLowerCase() === q
+      );
+      if (pack) {
+        matchedProduct = p;
+        chosenUnitName = pack.unitName;
+        chosenFactor = pack.factor > 0 ? pack.factor : 1;
+        break;
+      }
+    }
+
+    if (!matchedProduct) {
+      matchedProduct = products.find(
+        (p) =>
+          p.sku.trim().toLowerCase() === q ||
+          (p.barcode || '').trim().toLowerCase() === q
+      );
+      if (matchedProduct) {
+        const purchaseUnits = getProductUnitOptions(matchedProduct, 'purchase');
+        const preferredUnit =
+          purchaseUnits.length > 1 ? purchaseUnits[purchaseUnits.length - 1] : purchaseUnits[0];
+        chosenUnitName = preferredUnit.unitName;
+        chosenFactor = preferredUnit.factor;
+      }
+    }
+
+    if (!matchedProduct) {
+      return {
+        ok: false,
+        message: `Aucun article trouvé pour « ${rawCode.trim()} ».`,
+      };
+    }
+
+    const currentLines = recLinesRef.current;
+    const existingIdx = currentLines.findIndex(
+      (l) =>
+        l.product.productId === matchedProduct!.productId &&
+        l.purchaseUnitName === chosenUnitName
+    );
+
+    let nextQty = 1;
+    let unitCost = Math.round(matchedProduct.purchasePriceXof * chosenFactor);
+    let nextLines: ReceptionLineDraft[];
+
+    if (existingIdx >= 0) {
+      const existing = currentLines[existingIdx];
+      nextQty = roundQty(existing.inputQuantity + 1, Boolean(matchedProduct.allowDecimal));
+      unitCost = existing.purchaseUnitCostXof;
+      nextLines = currentLines.map((row, idx) =>
+        idx === existingIdx ? { ...row, inputQuantity: nextQty } : row
+      );
+    } else {
+      nextLines = [
+        ...currentLines,
+        {
+          product: matchedProduct,
+          purchaseUnitName: chosenUnitName,
+          conversionFactor: chosenFactor,
+          inputQuantity: 1,
+          purchaseUnitCostXof: unitCost,
+        },
+      ];
+    }
+
+    recLinesRef.current = nextLines;
+    setRecLines(nextLines);
+
+    return {
+      ok: true,
+      message: `+1 ${chosenUnitName} ajouté`,
+      productName: matchedProduct.name,
+      unitLabel: chosenUnitName,
+      detailText: `Qté BL : ${nextQty} ${chosenUnitName} · ${formatXof(unitCost)}/u.`,
+    };
   };
 
   const receptionTotalXof = useMemo(
@@ -588,16 +681,44 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
                 </div>
               </div>
 
-              {/* Add article search */}
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-                <input
-                  type="text"
-                  value={recSearch}
-                  onChange={(e) => setRecSearch(e.target.value)}
-                  placeholder="Rechercher un article à réceptionner (nom, SKU, code-barres)..."
-                  className="w-full pl-8 pr-3 py-2 text-xs border border-slate-300 rounded-lg"
-                />
+              {/* Add article search + camera scan */}
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={recSearch}
+                      onChange={(e) => setRecSearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && recSearch.trim()) {
+                          e.preventDefault();
+                          const res = handleReceptionScan(recSearch);
+                          if (res.ok) {
+                            playScanBeep('success');
+                            setRecSearch('');
+                          } else if (recSearchResults.length === 1) {
+                            addProductToReception(recSearchResults[0]);
+                            playScanBeep('success');
+                          }
+                        }
+                      }}
+                      placeholder="Rechercher un article à réceptionner (nom, SKU, code-barres)..."
+                      className="w-full pl-8 pr-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockPosAudio();
+                      setShowRecScanner(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <ScanBarcode className="w-4 h-4" />
+                    Scanner
+                  </button>
+                </div>
                 {recSearch.trim() && recSearchResults.length > 0 && (
                   <div className="mt-1 border border-slate-200 rounded-lg divide-y divide-slate-100 bg-white">
                     {recSearchResults.map((p) => (
@@ -1136,6 +1257,25 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
             </table>
           </div>
         </div>
+      )}
+
+      {/* Modal Scanner Caméra Réception Fournisseur */}
+      {showRecScanner && (
+        <BarcodeScannerModal
+          title="Scanner une réception fournisseur"
+          subtitle="Scannez les cartons ou articles livrés pour les ajouter au bon"
+          summaryLabel={`Bon de réception (${recLines.length} ligne${recLines.length > 1 ? 's' : ''})`}
+          summaryValue={formatXof(receptionTotalXof)}
+          proceedLabel="Voir le bon"
+          proceedDisabled={recLines.length === 0}
+          onScanCode={handleReceptionScan}
+          onProceedToCheckout={() => setShowRecScanner(false)}
+          onSearchFallback={(code) => {
+            setShowRecScanner(false);
+            setRecSearch(code);
+          }}
+          onClose={() => setShowRecScanner(false)}
+        />
       )}
     </div>
   );
