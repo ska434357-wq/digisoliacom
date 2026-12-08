@@ -977,7 +977,7 @@ export function subscribeTenantAuditLogs(
 // Tenant Operational Mutations
 // ------------------------------------------------------------------
 // ------------------------------------------------------------------
-// Helpers Quincaillerie Pro (assainissement Firestore sans undefined)
+// Helpers Produits & Conditionnements (assainissement Firestore sans undefined)
 // ------------------------------------------------------------------
 function sanitizePackUnits(packUnits?: ProductUnitConversion[]): ProductUnitConversion[] {
   if (!Array.isArray(packUnits)) return [];

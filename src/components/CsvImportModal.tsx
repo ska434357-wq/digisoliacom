@@ -139,7 +139,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `modele-catalogue-quincaillerie-${tenantSlug}.csv`;
+    a.download = `modele-catalogue-${tenantSlug}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -246,7 +246,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded-lg hover:bg-teal-50 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              Télécharger modèle CSV quincaillerie
+              Télécharger modèle CSV
             </button>
           </div>
 

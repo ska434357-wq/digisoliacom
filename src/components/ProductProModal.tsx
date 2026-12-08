@@ -198,7 +198,7 @@ export const ProductProModal: React.FC<ProductProModalProps> = ({
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 shrink-0">
           <div>
             <h3 className="text-base font-display font-bold text-slate-900">
-              {isEdit ? `Modifier · ${initialProduct?.name}` : 'Nouvelle fiche article Quincaillerie Pro'}
+              {isEdit ? `Modifier · ${initialProduct?.name}` : 'Nouvelle fiche article'}
             </h3>
             <p className="text-xs text-slate-500">
               Unité de stock de référence, conditionnements gros/détail et paliers tarifaires.

@@ -145,7 +145,7 @@ export const ReportsProView: React.FC<ReportsProViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-display font-bold text-slate-900">
-            Rapports Quincaillerie, Valorisation & Dormants
+            Rapports, Valorisation & Dormants
           </h1>
           <p className="mt-1 text-sm text-slate-600">
             Marges commerciales, valeur financière du stock au CMP et détection des articles à faible rotation.

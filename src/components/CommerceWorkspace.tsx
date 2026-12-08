@@ -1380,7 +1380,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
             />
           )}
 
-          {/* 2. POS CAISSE QUINCAILLERIE PRO */}
+          {/* 2. POS CAISSE MULTI-UNITÉS */}
           {tab === 'pos' && (
             <div className="space-y-4">
               {/* Mobile/Tablet POS view switcher */}
@@ -1946,13 +1946,13 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
             </div>
           )}
 
-          {/* 3. PRODUCTS QUINCAILLERIE PRO */}
+          {/* 3. PRODUCTS CATALOGUE */}
           {tab === 'products' && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h1 className="text-2xl font-display font-bold text-slate-900">
-                    Catalogue Quincaillerie Pro ({products.length} réf.)
+                    Catalogue articles ({products.length} réf.)
                   </h1>
                   <p className="mt-1 text-sm text-slate-600">
                     Unités de référence, conditionnements gros/détail, paliers tarifaires et import massif CSV.
@@ -1975,8 +1975,8 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                         );
                         setSyncNotice(
                           created > 0
-                            ? `${created} article(s) types Quincaillerie ajoutés avec multi-unités et Dépôt Principal.`
-                            : 'Les articles types Quincaillerie sont déjà présents dans votre catalogue.'
+                            ? `${created} article(s) types ajoutés avec multi-unités et Dépôt Principal.`
+                            : 'Les articles types sont déjà présents dans votre catalogue.'
                         );
                       } finally {
                         setSeedBusy(false);
@@ -1985,7 +1985,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5 text-teal-700" />
-                    {seedBusy ? 'Initialisation...' : 'Catalogue type Quincaillerie'}
+                    {seedBusy ? 'Initialisation...' : 'Catalogue type'}
                   </button>
 
                   <button
@@ -2263,7 +2263,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
             </div>
           )}
 
-          {/* 4. STOCK QUINCAILLERIE PRO */}
+          {/* 4. STOCK & DÉPÔTS */}
           {tab === 'stock' && (
             <QuincaillerieStockModule
               tenant={tenant}
@@ -2720,7 +2720,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
             />
           )}
 
-          {/* 8. REPORTS QUINCAILLERIE PRO */}
+          {/* 8. REPORTS & VALORISATION */}
           {tab === 'reports' && (
             <ReportsProView
               products={products}
@@ -3727,7 +3727,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
         </main>
       </div>
 
-      {/* Modal Produit Quincaillerie Pro */}
+      {/* Modal Produit Multi-Unités */}
       {showProductModal && (
         <ProductProModal
           tenantId={tenant.tenantId}
