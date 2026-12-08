@@ -28,6 +28,8 @@ import {
   subscribeBluetoothPrinter,
 } from '../lib/bluetoothPrinter';
 import {
+  DEFAULT_FISCAL_PROFILE,
+  StoreFiscalProfile,
   loadStoreFiscalProfile,
   numberToFrenchXofWords,
   saveStoreFiscalProfile,
@@ -38,6 +40,7 @@ interface ReceiptModalProps {
   tenant: Tenant;
   customer?: Customer | null;
   initialView?: 'ticket' | 'invoice';
+  onProfileUpdated?: (profile: StoreFiscalProfile) => void;
   onClose: () => void;
 }
 
@@ -46,6 +49,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   tenant,
   customer,
   initialView = 'ticket',
+  onProfileUpdated,
   onClose,
 }) => {
   const [viewMode, setViewMode] = useState<'ticket' | 'invoice'>(initialView);
@@ -54,16 +58,16 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   );
   const [btMessage, setBtMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const initialFiscal = useMemo(
-    () => loadStoreFiscalProfile(tenant.tenantId),
-    [tenant.tenantId]
+  const [fiscalProfile, setFiscalProfile] = useState<StoreFiscalProfile>(() =>
+    loadStoreFiscalProfile(tenant.tenantId)
   );
-
+  const [showTicketEditor, setShowTicketEditor] = useState(false);
   const [showInvoiceMetaEditor, setShowInvoiceMetaEditor] = useState(false);
-  const [sellerIfu, setSellerIfu] = useState(initialFiscal.ifu);
-  const [sellerRccm, setSellerRccm] = useState(initialFiscal.rccm);
-  const sellerRegime = initialFiscal.regime;
-  const invoiceFooter = initialFiscal.invoiceFooter;
+
+  const sellerIfu = fiscalProfile.ifu;
+  const sellerRccm = fiscalProfile.rccm;
+  const sellerRegime = fiscalProfile.regime;
+  const invoiceFooter = fiscalProfile.invoiceFooter;
 
   const [clientName, setClientName] = useState(
     customer?.name || sale.customerName || 'Client comptoir'
@@ -78,15 +82,19 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   }, [initialView]);
 
   useEffect(() => {
+    setFiscalProfile(loadStoreFiscalProfile(tenant.tenantId));
+  }, [tenant.tenantId]);
+
+  useEffect(() => {
     return subscribeBluetoothPrinter(setBtStatus);
   }, []);
 
-  const persistFiscal = (patch: Partial<{ ifu: string; rccm: string; regime: string; invoiceFooter: string }>) => {
-    saveStoreFiscalProfile(tenant.tenantId, {
-      ifu: patch.ifu !== undefined ? patch.ifu : sellerIfu,
-      rccm: patch.rccm !== undefined ? patch.rccm : sellerRccm,
-      regime: patch.regime !== undefined ? patch.regime : sellerRegime,
-      invoiceFooter: patch.invoiceFooter !== undefined ? patch.invoiceFooter : invoiceFooter,
+  const updateFiscalProfile = (patch: Partial<StoreFiscalProfile>) => {
+    setFiscalProfile((prev) => {
+      const next = { ...prev, ...patch };
+      saveStoreFiscalProfile(tenant.tenantId, next);
+      onProfileUpdated?.(next);
+      return next;
     });
   };
 
@@ -102,7 +110,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const handleBluetoothPrint = async () => {
     setBtMessage(null);
     try {
-      await printSaleViaBluetooth(sale, tenant, btStatus.paperWidth);
+      await printSaleViaBluetooth(sale, tenant, btStatus.paperWidth, fiscalProfile);
       setBtMessage({
         type: 'ok',
         text: `Ticket envoyé vers ${btStatus.deviceName || 'l’imprimante Bluetooth'} (${btStatus.paperWidth}).`,
@@ -255,15 +263,29 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               ))}
             </div>
 
-            <button
-              type="button"
-              disabled={!btStatus.supported || btStatus.busy}
-              onClick={handleConnectOnly}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
-            >
-              <Bluetooth className="w-3.5 h-3.5 text-teal-700" />
-              {btStatus.connected ? 'Changer d’imprimante' : 'Appairer Bluetooth'}
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowTicketEditor((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium border rounded-lg cursor-pointer ${
+                  showTicketEditor
+                    ? 'border-teal-300 bg-teal-50 text-teal-800'
+                    : 'border-slate-300 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Pencil className="w-3.5 h-3.5 text-teal-700" />
+                En-tête / Pied
+              </button>
+              <button
+                type="button"
+                disabled={!btStatus.supported || btStatus.busy}
+                onClick={handleConnectOnly}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                <Bluetooth className="w-3.5 h-3.5 text-teal-700" />
+                {btStatus.connected ? 'Changer BLE' : 'Bluetooth'}
+              </button>
+            </div>
           </div>
         ) : (
           <div className="no-print px-4 sm:px-5 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -294,6 +316,131 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           >
             {btMessage.type === 'ok' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
             <span>{btMessage.text}</span>
+          </div>
+        )}
+
+        {/* Inline Receipt Header & Footer Editor (hidden when printing) */}
+        {viewMode === 'ticket' && showTicketEditor && (
+          <div className="no-print px-4 sm:px-5 py-3.5 bg-slate-50 border-b border-slate-200 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-800">
+                Personnaliser l’en-tête et le pied du reçu
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  updateFiscalProfile({
+                    receiptHeaderTitle: DEFAULT_FISCAL_PROFILE.receiptHeaderTitle,
+                    receiptHeaderSubtitle: DEFAULT_FISCAL_PROFILE.receiptHeaderSubtitle,
+                    receiptShowAddress: DEFAULT_FISCAL_PROFILE.receiptShowAddress,
+                    receiptShowDomain: DEFAULT_FISCAL_PROFILE.receiptShowDomain,
+                    receiptShowIfuInHeader: DEFAULT_FISCAL_PROFILE.receiptShowIfuInHeader,
+                    receiptFooterLine1: DEFAULT_FISCAL_PROFILE.receiptFooterLine1,
+                    receiptFooterLine2: DEFAULT_FISCAL_PROFILE.receiptFooterLine2,
+                  })
+                }
+                className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline cursor-pointer"
+              >
+                Réinitialiser
+              </button>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Titre en-tête (vide = {tenant.name})
+              </label>
+              <input
+                type="text"
+                maxLength={80}
+                placeholder={tenant.name}
+                value={fiscalProfile.receiptHeaderTitle}
+                onChange={(e) =>
+                  updateFiscalProfile({ receiptHeaderTitle: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Sous-titre / activité / horaires (1 ou 2 lignes)
+              </label>
+              <textarea
+                rows={2}
+                maxLength={160}
+                placeholder="Ex: Quincaillerie générale · Plomberie · Électricité"
+                value={fiscalProfile.receiptHeaderSubtitle}
+                onChange={(e) =>
+                  updateFiscalProfile({ receiptHeaderSubtitle: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg resize-none"
+              />
+            </div>
+            <div className="flex flex-wrap gap-3 text-[11px] text-slate-700">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={fiscalProfile.receiptShowAddress}
+                  onChange={(e) =>
+                    updateFiscalProfile({ receiptShowAddress: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 accent-teal-700"
+                />
+                <span>Adresse & Tél</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={fiscalProfile.receiptShowDomain}
+                  onChange={(e) =>
+                    updateFiscalProfile({ receiptShowDomain: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 accent-teal-700"
+                />
+                <span>Lien boutique</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={fiscalProfile.receiptShowIfuInHeader}
+                  onChange={(e) =>
+                    updateFiscalProfile({ receiptShowIfuInHeader: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 accent-teal-700"
+                />
+                <span>IFU / RCCM</span>
+              </label>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Pied de reçu (ligne 1)
+                </label>
+                <input
+                  type="text"
+                  maxLength={100}
+                  placeholder="Merci de votre visite"
+                  value={fiscalProfile.receiptFooterLine1}
+                  onChange={(e) =>
+                    updateFiscalProfile({ receiptFooterLine1: e.target.value })
+                  }
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Pied de reçu (ligne 2 / conditions)
+                </label>
+                <input
+                  type="text"
+                  maxLength={140}
+                  placeholder="Ni repris ni échangé après 48h..."
+                  value={fiscalProfile.receiptFooterLine2}
+                  onChange={(e) =>
+                    updateFiscalProfile({ receiptFooterLine2: e.target.value })
+                  }
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
           </div>
         )}
 
@@ -343,10 +490,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 type="text"
                 placeholder="Ex: 00123456A"
                 value={sellerIfu}
-                onChange={(e) => {
-                  setSellerIfu(e.target.value);
-                  persistFiscal({ ifu: e.target.value });
-                }}
+                onChange={(e) => updateFiscalProfile({ ifu: e.target.value })}
                 className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-300 rounded-lg"
               />
             </div>
@@ -358,10 +502,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 type="text"
                 placeholder="Ex: BF-OUA-2026-B-0123"
                 value={sellerRccm}
-                onChange={(e) => {
-                  setSellerRccm(e.target.value);
-                  persistFiscal({ rccm: e.target.value });
-                }}
+                onChange={(e) => updateFiscalProfile({ rccm: e.target.value })}
                 className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-300 rounded-lg"
               />
             </div>
@@ -389,14 +530,39 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 btStatus.paperWidth === '58mm' ? 'max-w-[240px]' : 'max-w-[320px]'
               }`}
             >
-              <div className="text-center border-b border-dashed border-slate-300 pb-3">
-                <div className="text-sm font-bold uppercase tracking-wide">{tenant.name}</div>
-                <div className="text-[11px] text-slate-600 mt-0.5">
-                  {tenant.slug}.digisolia.com
+              <div className="text-center border-b border-dashed border-slate-300 pb-3 space-y-0.5">
+                <div className="text-sm font-bold uppercase tracking-wide">
+                  {fiscalProfile.receiptHeaderTitle || tenant.name}
                 </div>
-                {tenant.city && (
+                {fiscalProfile.receiptHeaderSubtitle &&
+                  fiscalProfile.receiptHeaderSubtitle
+                    .split(/\r?\n/)
+                    .map((l) => l.trim())
+                    .filter(Boolean)
+                    .map((line, i) => (
+                      <div key={i} className="text-[11px] text-slate-700 leading-snug">
+                        {line}
+                      </div>
+                    ))}
+                {fiscalProfile.receiptShowDomain && (
                   <div className="text-[11px] text-slate-600">
-                    {tenant.city} {tenant.phone ? `· ${tenant.phone}` : ''}
+                    {tenant.slug}.digisolia.com
+                  </div>
+                )}
+                {fiscalProfile.receiptShowAddress &&
+                  (tenant.address || tenant.city || tenant.phone) && (
+                    <div className="text-[11px] text-slate-600">
+                      {[tenant.address, tenant.city, tenant.phone].filter(Boolean).join(' · ')}
+                    </div>
+                  )}
+                {fiscalProfile.receiptShowIfuInHeader && (sellerIfu || sellerRccm) && (
+                  <div className="text-[10px] text-slate-600">
+                    {[
+                      sellerIfu ? `IFU : ${sellerIfu}` : '',
+                      sellerRccm ? `RCCM : ${sellerRccm}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </div>
                 )}
               </div>
@@ -488,9 +654,30 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 </div>
               </div>
 
-              <div className="text-center pt-2 border-t border-dashed border-slate-300 text-[10px] text-slate-500">
-                Merci de votre visite · Propulsé par DIGISOLIA CLOUD
-              </div>
+              {(fiscalProfile.receiptFooterLine1 || fiscalProfile.receiptFooterLine2) && (
+                <div className="text-center pt-2 border-t border-dashed border-slate-300 text-[10px] text-slate-600 space-y-0.5">
+                  {fiscalProfile.receiptFooterLine1 &&
+                    fiscalProfile.receiptFooterLine1
+                      .split(/\r?\n/)
+                      .map((l) => l.trim())
+                      .filter(Boolean)
+                      .map((line, i) => (
+                        <div key={`f1_${i}`} className="font-semibold text-slate-700">
+                          {line}
+                        </div>
+                      ))}
+                  {fiscalProfile.receiptFooterLine2 &&
+                    fiscalProfile.receiptFooterLine2
+                      .split(/\r?\n/)
+                      .map((l) => l.trim())
+                      .filter(Boolean)
+                      .map((line, i) => (
+                        <div key={`f2_${i}`} className="text-slate-500">
+                          {line}
+                        </div>
+                      ))}
+                </div>
+              )}
             </div>
           ) : (
             <div
@@ -501,8 +688,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 pb-5">
                 <div className="space-y-1">
                   <div className="text-xl font-display font-bold text-slate-900">
-                    {tenant.name}
+                    {fiscalProfile.receiptHeaderTitle || tenant.name}
                   </div>
+                  {fiscalProfile.receiptHeaderSubtitle && (
+                    <div className="text-xs font-medium text-slate-700">
+                      {fiscalProfile.receiptHeaderSubtitle.split(/\r?\n/).join(' · ')}
+                    </div>
+                  )}
                   <div className="text-xs text-slate-600 space-y-0.5">
                     {(tenant.address || tenant.city) && (
                       <div>

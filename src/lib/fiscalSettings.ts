@@ -3,14 +3,28 @@ export interface StoreFiscalProfile {
   rccm: string;
   regime: string;
   invoiceFooter: string;
+  receiptHeaderTitle: string;
+  receiptHeaderSubtitle: string;
+  receiptShowAddress: boolean;
+  receiptShowDomain: boolean;
+  receiptShowIfuInHeader: boolean;
+  receiptFooterLine1: string;
+  receiptFooterLine2: string;
 }
 
-const DEFAULT_FISCAL_PROFILE: StoreFiscalProfile = {
+export const DEFAULT_FISCAL_PROFILE: StoreFiscalProfile = {
   ifu: '',
   rccm: '',
   regime: '',
   invoiceFooter:
     'Marchandises livrées et vérifiées. Merci de votre confiance.',
+  receiptHeaderTitle: '',
+  receiptHeaderSubtitle: '',
+  receiptShowAddress: true,
+  receiptShowDomain: true,
+  receiptShowIfuInHeader: false,
+  receiptFooterLine1: 'Merci de votre visite',
+  receiptFooterLine2: 'Propulsé par DIGISOLIA CLOUD',
 };
 
 function fiscalStorageKey(tenantId: string): string {
@@ -26,7 +40,29 @@ export function loadStoreFiscalProfile(tenantId: string): StoreFiscalProfile {
       ifu: (parsed.ifu || '').trim(),
       rccm: (parsed.rccm || '').trim(),
       regime: (parsed.regime || '').trim(),
-      invoiceFooter: (parsed.invoiceFooter || DEFAULT_FISCAL_PROFILE.invoiceFooter).trim(),
+      invoiceFooter: (parsed.invoiceFooter ?? DEFAULT_FISCAL_PROFILE.invoiceFooter).trim(),
+      receiptHeaderTitle: (parsed.receiptHeaderTitle || '').trim(),
+      receiptHeaderSubtitle: (parsed.receiptHeaderSubtitle || '').trim(),
+      receiptShowAddress:
+        typeof parsed.receiptShowAddress === 'boolean'
+          ? parsed.receiptShowAddress
+          : DEFAULT_FISCAL_PROFILE.receiptShowAddress,
+      receiptShowDomain:
+        typeof parsed.receiptShowDomain === 'boolean'
+          ? parsed.receiptShowDomain
+          : DEFAULT_FISCAL_PROFILE.receiptShowDomain,
+      receiptShowIfuInHeader:
+        typeof parsed.receiptShowIfuInHeader === 'boolean'
+          ? parsed.receiptShowIfuInHeader
+          : DEFAULT_FISCAL_PROFILE.receiptShowIfuInHeader,
+      receiptFooterLine1:
+        typeof parsed.receiptFooterLine1 === 'string'
+          ? parsed.receiptFooterLine1.trim()
+          : DEFAULT_FISCAL_PROFILE.receiptFooterLine1,
+      receiptFooterLine2:
+        typeof parsed.receiptFooterLine2 === 'string'
+          ? parsed.receiptFooterLine2.trim()
+          : DEFAULT_FISCAL_PROFILE.receiptFooterLine2,
     };
   } catch {
     return { ...DEFAULT_FISCAL_PROFILE };
@@ -45,6 +81,13 @@ export function saveStoreFiscalProfile(
         rccm: profile.rccm.trim(),
         regime: profile.regime.trim(),
         invoiceFooter: profile.invoiceFooter.trim(),
+        receiptHeaderTitle: profile.receiptHeaderTitle.trim(),
+        receiptHeaderSubtitle: profile.receiptHeaderSubtitle.trim(),
+        receiptShowAddress: Boolean(profile.receiptShowAddress),
+        receiptShowDomain: Boolean(profile.receiptShowDomain),
+        receiptShowIfuInHeader: Boolean(profile.receiptShowIfuInHeader),
+        receiptFooterLine1: profile.receiptFooterLine1.trim(),
+        receiptFooterLine2: profile.receiptFooterLine2.trim(),
       })
     );
   } catch {

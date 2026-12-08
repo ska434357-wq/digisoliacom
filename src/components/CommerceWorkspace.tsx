@@ -133,6 +133,7 @@ import {
   unlockPosAudio,
 } from '../lib/posAudio';
 import {
+  DEFAULT_FISCAL_PROFILE,
   loadStoreFiscalProfile,
   saveStoreFiscalProfile,
 } from '../lib/fiscalSettings';
@@ -1051,7 +1052,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex overflow-x-clip">
       {/* Sidebar 256px */}
       <aside className="hidden lg:flex w-64 shrink-0 bg-white border-r border-slate-200 flex-col">
         <div className="h-16 px-4 flex items-center gap-2.5 border-b border-slate-200">
@@ -1349,7 +1350,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
           </div>
         )}
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 min-w-0 p-3 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
           {/* 1. DASHBOARD */}
           {tab === 'dashboard' && (
             <DashboardView
@@ -1408,14 +1409,14 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                 </button>
               </div>
 
-              <div className="grid lg:grid-cols-12 gap-6 items-start">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 items-start">
                 {/* Left: Catalog */}
                 <div
-                  className={`lg:col-span-7 space-y-4 ${
+                  className={`lg:col-span-7 min-w-0 space-y-3 sm:space-y-4 ${
                     posMobilePane === 'catalog' ? 'block' : 'hidden lg:block'
                   }`}
                 >
-                  <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 space-y-3">
+                  <div className="bg-white border border-slate-200 rounded-xl p-3 sm:p-4 space-y-2.5 sm:space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div className="flex items-center gap-2 flex-1 min-w-0">
                         <div className="relative flex-1 min-w-0">
@@ -1464,7 +1465,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                         </button>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
                         {activeWarehouses.length > 0 && (
                           <select
                             value={effectivePosWarehouseId}
@@ -1473,7 +1474,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                               setCart([]);
                             }}
                             title="Dépôt source de déstockage"
-                            className="px-2.5 py-2 text-xs font-medium border border-slate-300 rounded-lg bg-white"
+                            className="min-w-0 max-w-full flex-1 sm:flex-initial px-2.5 py-2 text-xs font-medium border border-slate-300 rounded-lg bg-white truncate"
                           >
                             {activeWarehouses.map((w) => (
                               <option key={w.warehouseId} value={w.warehouseId}>
@@ -1486,7 +1487,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                         <select
                           value={activeRegister?.registerId || ''}
                           onChange={(e) => setSelectedRegisterId(e.target.value)}
-                          className="px-2.5 py-2 text-xs font-medium border border-slate-300 rounded-lg bg-white"
+                          className="min-w-0 max-w-full flex-1 sm:flex-initial px-2.5 py-2 text-xs font-medium border border-slate-300 rounded-lg bg-white truncate"
                         >
                           {registers.map((r) => (
                             <option key={r.registerId} value={r.registerId}>
@@ -1593,7 +1594,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                   </div>
 
                   {/* Paginated Product grid */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2 sm:gap-2.5">
                     {pagedPosProducts.map((p) => {
                       const avail = getAvailablePosStock(p);
                       const outOfStock = avail <= 0;
@@ -1604,14 +1605,14 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                           type="button"
                           disabled={outOfStock || isTenantSuspended}
                           onClick={() => addToCart(p)}
-                          className={`text-left bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 transition-all flex flex-col justify-between min-h-[124px] ${
+                          className={`min-w-0 text-left bg-white border border-slate-200 rounded-lg p-2 sm:p-2.5 transition-all flex flex-col justify-between min-h-[76px] ${
                             outOfStock
                               ? 'opacity-50 cursor-not-allowed'
                               : 'hover:border-teal-600 hover:bg-teal-50/30 active:scale-[0.98] cursor-pointer'
                           }`}
                         >
-                          <div>
-                            <div className="flex items-center justify-between gap-1 text-[11px] font-mono text-slate-500">
+                          <div className="min-w-0">
+                            <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-500 leading-none">
                               <span className="truncate">{p.sku}</span>
                               {packCount > 0 && (
                                 <span className="text-[10px] text-teal-700 font-semibold shrink-0">
@@ -1619,25 +1620,25 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                                 </span>
                               )}
                             </div>
-                            <div className="mt-1 text-sm font-semibold text-slate-900 line-clamp-2">
+                            <div className="mt-1 text-xs sm:text-[13px] font-semibold text-slate-900 leading-snug line-clamp-2">
                               {p.name}
                             </div>
                             {p.brand && (
-                              <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                              <div className="text-[10px] text-slate-400 truncate mt-0.5 leading-tight">
                                 {p.brand}
                               </div>
                             )}
                           </div>
 
-                          <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-between gap-2 tabular-nums">
-                            <span className="text-sm font-bold text-teal-700 font-mono">
+                          <div className="mt-1.5 pt-1.5 border-t border-slate-100 flex items-baseline justify-between gap-1 tabular-nums">
+                            <span className="text-xs font-bold text-teal-700 font-mono truncate">
                               {formatXof(p.sellingPriceXof)}
-                              <span className="text-[10px] font-normal text-slate-500">
+                              <span className="text-[9px] font-normal text-slate-500">
                                 /{p.unit}
                               </span>
                             </span>
                             <span
-                              className={`text-[11px] font-mono font-medium ${
+                              className={`text-[10px] font-mono font-medium shrink-0 ${
                                 avail <= p.minStockAlert ? 'text-amber-700' : 'text-slate-500'
                               }`}
                             >
@@ -1684,7 +1685,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                 {/* Right: Multi-Unit Ticket / Panier */}
                 <div
                   ref={checkoutPanelRef}
-                  className={`lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 lg:sticky lg:top-20 ${
+                  className={`lg:col-span-5 min-w-0 bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 lg:sticky lg:top-20 ${
                     posMobilePane === 'cart' ? 'block' : 'hidden lg:block'
                   }`}
                 >
@@ -3371,6 +3372,245 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                 </div>
               </form>
 
+              {/* Configuration En-tête & Pied de page du Reçu */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  saveStoreFiscalProfile(tenant.tenantId, fiscalForm);
+                  setSyncNotice(
+                    'En-tête et pied de page du reçu enregistrés (aperçu & Bluetooth ESC/POS).'
+                  );
+                }}
+                className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-9 h-9 rounded-lg bg-slate-100 text-teal-700 flex items-center justify-center shrink-0">
+                      <Receipt className="w-4 h-4" />
+                    </span>
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900">
+                        En-tête & pied de page du reçu (58/80mm & Bluetooth)
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Personnalisez les lignes imprimées en haut et en bas de vos tickets de caisse.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const reset = {
+                        ...fiscalForm,
+                        receiptHeaderTitle: DEFAULT_FISCAL_PROFILE.receiptHeaderTitle,
+                        receiptHeaderSubtitle: DEFAULT_FISCAL_PROFILE.receiptHeaderSubtitle,
+                        receiptShowAddress: DEFAULT_FISCAL_PROFILE.receiptShowAddress,
+                        receiptShowDomain: DEFAULT_FISCAL_PROFILE.receiptShowDomain,
+                        receiptShowIfuInHeader: DEFAULT_FISCAL_PROFILE.receiptShowIfuInHeader,
+                        receiptFooterLine1: DEFAULT_FISCAL_PROFILE.receiptFooterLine1,
+                        receiptFooterLine2: DEFAULT_FISCAL_PROFILE.receiptFooterLine2,
+                      };
+                      setFiscalForm(reset);
+                      saveStoreFiscalProfile(tenant.tenantId, reset);
+                      setSyncNotice('Modèle de reçu réinitialisé.');
+                    }}
+                    className="text-xs font-medium text-slate-600 hover:text-slate-900 underline cursor-pointer"
+                  >
+                    Réinitialiser
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-5 gap-5 items-start">
+                  <div className="lg:col-span-3 space-y-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Titre d’en-tête du reçu (optionnel — par défaut : {storeForm.name})
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={80}
+                        placeholder={storeForm.name}
+                        value={fiscalForm.receiptHeaderTitle}
+                        onChange={(e) =>
+                          setFiscalForm({ ...fiscalForm, receiptHeaderTitle: e.target.value })
+                        }
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Sous-titre / activité / horaires (plusieurs lignes possibles)
+                      </label>
+                      <textarea
+                        rows={2}
+                        maxLength={160}
+                        placeholder="Ex: Matériaux BTP · Plomberie · Électricité&#10;Ouvert Lun-Sam 07h30 - 19h30"
+                        value={fiscalForm.receiptHeaderSubtitle}
+                        onChange={(e) =>
+                          setFiscalForm({ ...fiscalForm, receiptHeaderSubtitle: e.target.value })
+                        }
+                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg resize-none"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap gap-4 pt-1 text-xs text-slate-700">
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={fiscalForm.receiptShowAddress}
+                          onChange={(e) =>
+                            setFiscalForm({
+                              ...fiscalForm,
+                              receiptShowAddress: e.target.checked,
+                            })
+                          }
+                          className="w-4 h-4 accent-teal-700"
+                        />
+                        <span>Afficher adresse & téléphone</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={fiscalForm.receiptShowDomain}
+                          onChange={(e) =>
+                            setFiscalForm({
+                              ...fiscalForm,
+                              receiptShowDomain: e.target.checked,
+                            })
+                          }
+                          className="w-4 h-4 accent-teal-700"
+                        />
+                        <span>Afficher lien boutique</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={fiscalForm.receiptShowIfuInHeader}
+                          onChange={(e) =>
+                            setFiscalForm({
+                              ...fiscalForm,
+                              receiptShowIfuInHeader: e.target.checked,
+                            })
+                          }
+                          className="w-4 h-4 accent-teal-700"
+                        />
+                        <span>Afficher IFU / RCCM</span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          Pied de reçu — Ligne 1
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={100}
+                          placeholder="Merci de votre visite"
+                          value={fiscalForm.receiptFooterLine1}
+                          onChange={(e) =>
+                            setFiscalForm({ ...fiscalForm, receiptFooterLine1: e.target.value })
+                          }
+                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          Pied de reçu — Ligne 2 (garantie / SAV)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={140}
+                          placeholder="Articles ni repris ni échangés après 48h"
+                          value={fiscalForm.receiptFooterLine2}
+                          onChange={(e) =>
+                            setFiscalForm({ ...fiscalForm, receiptFooterLine2: e.target.value })
+                          }
+                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Live miniature thermal ticket preview */}
+                  <div className="lg:col-span-2 bg-slate-50 border border-slate-200 rounded-lg p-3.5 font-mono text-[11px] text-slate-800 space-y-2">
+                    <div className="text-[10px] font-sans font-semibold text-slate-500 uppercase tracking-wide">
+                      Aperçu ticket thermique
+                    </div>
+                    <div className="bg-white border border-slate-200 rounded p-3 space-y-2">
+                      <div className="text-center border-b border-dashed border-slate-300 pb-2 space-y-0.5">
+                        <div className="font-bold uppercase text-xs text-slate-900">
+                          {fiscalForm.receiptHeaderTitle || storeForm.name || tenant.name}
+                        </div>
+                        {fiscalForm.receiptHeaderSubtitle &&
+                          fiscalForm.receiptHeaderSubtitle
+                            .split(/\r?\n/)
+                            .map((l) => l.trim())
+                            .filter(Boolean)
+                            .map((line, i) => (
+                              <div key={i} className="text-[10px] text-slate-700">
+                                {line}
+                              </div>
+                            ))}
+                        {fiscalForm.receiptShowDomain && (
+                          <div className="text-[10px] text-slate-500">
+                            {tenant.slug}.digisolia.com
+                          </div>
+                        )}
+                        {fiscalForm.receiptShowAddress &&
+                          (storeForm.address || storeForm.city || storeForm.phone) && (
+                            <div className="text-[10px] text-slate-500">
+                              {[storeForm.address, storeForm.city, storeForm.phone]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </div>
+                          )}
+                        {fiscalForm.receiptShowIfuInHeader &&
+                          (fiscalForm.ifu || fiscalForm.rccm) && (
+                            <div className="text-[10px] text-slate-500">
+                              {[
+                                fiscalForm.ifu ? `IFU : ${fiscalForm.ifu}` : '',
+                                fiscalForm.rccm ? `RCCM : ${fiscalForm.rccm}` : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </div>
+                          )}
+                      </div>
+
+                      <div className="py-1.5 text-[10px] text-slate-400 text-center">
+                        ··· Articles & Total ···
+                      </div>
+
+                      <div className="text-center border-t border-dashed border-slate-300 pt-2 space-y-0.5">
+                        {fiscalForm.receiptFooterLine1 && (
+                          <div className="text-[10px] font-semibold text-slate-700">
+                            {fiscalForm.receiptFooterLine1}
+                          </div>
+                        )}
+                        {fiscalForm.receiptFooterLine2 && (
+                          <div className="text-[10px] text-slate-500">
+                            {fiscalForm.receiptFooterLine2}
+                          </div>
+                        )}
+                        {!fiscalForm.receiptFooterLine1 && !fiscalForm.receiptFooterLine2 && (
+                          <div className="text-[10px] text-slate-400">(Pied de page vide)</div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-200 flex justify-end">
+                  <button
+                    type="submit"
+                    className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
+                  >
+                    Enregistrer le reçu
+                  </button>
+                </div>
+              </form>
+
               {/* Imprimante thermique Bluetooth */}
               <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -3873,6 +4113,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
             customers.find((c) => c.customerId === receiptSale.customerId) || null
           }
           initialView={receiptViewMode}
+          onProfileUpdated={setFiscalForm}
           onClose={() => {
             setReceiptSale(null);
             setReceiptViewMode('ticket');

@@ -1,4 +1,5 @@
 import { PAYMENT_METHOD_LABELS, Sale, Tenant } from '../types/digisolia';
+import { StoreFiscalProfile, loadStoreFiscalProfile } from './fiscalSettings';
 
 export type ThermalPaperWidth = '58mm' | '80mm';
 
@@ -180,11 +181,20 @@ function wrapTextLines(text: string, lineChars: number): string[] {
   return lines;
 }
 
+function splitConfiguredLines(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 export function buildEscPosReceiptPayload(
   sale: Sale,
   tenant: Tenant,
-  paperWidth: ThermalPaperWidth = currentStatus.paperWidth
+  paperWidth: ThermalPaperWidth = currentStatus.paperWidth,
+  profileOverride?: StoreFiscalProfile
 ): Uint8Array {
+  const profile = profileOverride || loadStoreFiscalProfile(tenant.tenantId);
   const cols = paperWidth === '58mm' ? 32 : 48;
   const sep = '-'.repeat(cols);
   const dblSep = '='.repeat(cols);
@@ -198,17 +208,40 @@ export function buildEscPosReceiptPayload(
     const encoded = encoder.encode(`${transliterateForThermalPrinter(text)}\n`);
     for (const b of encoded) chunks.push(b);
   };
+  const pushCenteredWrapped = (raw: string) => {
+    for (const paragraph of splitConfiguredLines(raw)) {
+      for (const line of wrapTextLines(paragraph, cols)) {
+        pushText(line);
+      }
+    }
+  };
 
   // ESC @ - Initialize printer
   pushBytes([0x1b, 0x40]);
   // Align center + Double height/width + Bold for store title
   pushBytes([0x1b, 0x61, 0x01, 0x1b, 0x45, 0x01, 0x1d, 0x21, 0x11]);
-  pushText(tenant.name.toUpperCase().slice(0, cols));
+  const headerTitle = (profile.receiptHeaderTitle || tenant.name).trim();
+  pushText(headerTitle.toUpperCase().slice(0, cols));
   // Normal size + Bold off
   pushBytes([0x1d, 0x21, 0x00, 0x1b, 0x45, 0x00]);
-  pushText(`${tenant.slug}.digisolia.com`);
-  if (tenant.city || tenant.phone) {
-    pushText([tenant.city, tenant.phone].filter(Boolean).join(' - '));
+  if (profile.receiptHeaderSubtitle) {
+    pushCenteredWrapped(profile.receiptHeaderSubtitle);
+  }
+  if (profile.receiptShowDomain) {
+    pushText(`${tenant.slug}.digisolia.com`);
+  }
+  if (profile.receiptShowAddress && (tenant.address || tenant.city || tenant.phone)) {
+    const addrParts = [tenant.address, tenant.city, tenant.phone].filter(Boolean).join(' - ');
+    pushCenteredWrapped(addrParts);
+  }
+  if (profile.receiptShowIfuInHeader && (profile.ifu || profile.rccm)) {
+    const fiscalParts = [
+      profile.ifu ? `IFU: ${profile.ifu}` : '',
+      profile.rccm ? `RCCM: ${profile.rccm}` : '',
+    ]
+      .filter(Boolean)
+      .join(' - ');
+    pushCenteredWrapped(fiscalParts);
   }
   pushText(sep);
 
@@ -265,8 +298,12 @@ export function buildEscPosReceiptPayload(
 
   // Footer
   pushBytes([0x1b, 0x61, 0x01]);
-  pushText('Merci de votre visite');
-  pushText('Propulse par DIGISOLIA CLOUD');
+  if (profile.receiptFooterLine1) {
+    pushCenteredWrapped(profile.receiptFooterLine1);
+  }
+  if (profile.receiptFooterLine2) {
+    pushCenteredWrapped(profile.receiptFooterLine2);
+  }
   pushBytes([0x1b, 0x64, 0x04]); // Feed 4 lines
   pushBytes([0x1d, 0x56, 0x42, 0x00]); // Partial cut
 
@@ -275,8 +312,10 @@ export function buildEscPosReceiptPayload(
 
 export function buildEscPosTestPayload(
   tenant: Tenant,
-  paperWidth: ThermalPaperWidth = currentStatus.paperWidth
+  paperWidth: ThermalPaperWidth = currentStatus.paperWidth,
+  profileOverride?: StoreFiscalProfile
 ): Uint8Array {
+  const profile = profileOverride || loadStoreFiscalProfile(tenant.tenantId);
   const cols = paperWidth === '58mm' ? 32 : 48;
   const encoder = new TextEncoder();
   const chunks: number[] = [];
@@ -292,8 +331,15 @@ export function buildEscPosTestPayload(
   pushBytes([0x1b, 0x61, 0x01, 0x1b, 0x45, 0x01]);
   pushText('TEST IMPRESSION BLUETOOTH');
   pushBytes([0x1b, 0x45, 0x00]);
-  pushText(tenant.name);
-  pushText(`${tenant.slug}.digisolia.com`);
+  pushText((profile.receiptHeaderTitle || tenant.name).trim());
+  if (profile.receiptHeaderSubtitle) {
+    for (const line of splitConfiguredLines(profile.receiptHeaderSubtitle)) {
+      for (const wrapped of wrapTextLines(line, cols)) pushText(wrapped);
+    }
+  }
+  if (profile.receiptShowDomain) {
+    pushText(`${tenant.slug}.digisolia.com`);
+  }
   pushText('-'.repeat(cols));
   pushBytes([0x1b, 0x61, 0x00]);
   pushText(padPair('Largeur papier:', paperWidth, cols));
@@ -308,6 +354,11 @@ export function buildEscPosTestPayload(
   pushText('-'.repeat(cols));
   pushBytes([0x1b, 0x61, 0x01]);
   pushText('Connexion imprimante OK');
+  if (profile.receiptFooterLine1) {
+    for (const line of splitConfiguredLines(profile.receiptFooterLine1)) {
+      for (const wrapped of wrapTextLines(line, cols)) pushText(wrapped);
+    }
+  }
   pushBytes([0x1b, 0x64, 0x04]);
   pushBytes([0x1d, 0x56, 0x42, 0x00]);
   return new Uint8Array(chunks);
@@ -454,16 +505,18 @@ async function ensureConnectedAndWrite(payload: Uint8Array): Promise<void> {
 export async function printSaleViaBluetooth(
   sale: Sale,
   tenant: Tenant,
-  paperWidth: ThermalPaperWidth = currentStatus.paperWidth
+  paperWidth: ThermalPaperWidth = currentStatus.paperWidth,
+  profileOverride?: StoreFiscalProfile
 ): Promise<void> {
-  const payload = buildEscPosReceiptPayload(sale, tenant, paperWidth);
+  const payload = buildEscPosReceiptPayload(sale, tenant, paperWidth, profileOverride);
   await ensureConnectedAndWrite(payload);
 }
 
 export async function printTestTicketViaBluetooth(
   tenant: Tenant,
-  paperWidth: ThermalPaperWidth = currentStatus.paperWidth
+  paperWidth: ThermalPaperWidth = currentStatus.paperWidth,
+  profileOverride?: StoreFiscalProfile
 ): Promise<void> {
-  const payload = buildEscPosTestPayload(tenant, paperWidth);
+  const payload = buildEscPosTestPayload(tenant, paperWidth, profileOverride);
   await ensureConnectedAndWrite(payload);
 }
