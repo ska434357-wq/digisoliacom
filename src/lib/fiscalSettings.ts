@@ -1,3 +1,5 @@
+export type ReceiptQrUssdMode = 'transfer' | 'merchant';
+
 export interface StoreFiscalProfile {
   ifu: string;
   rccm: string;
@@ -10,6 +12,13 @@ export interface StoreFiscalProfile {
   receiptShowIfuInHeader: boolean;
   receiptFooterLine1: string;
   receiptFooterLine2: string;
+  receiptLogoDataUrl: string;
+  receiptQrEnabled: boolean;
+  receiptQrUssdMode: ReceiptQrUssdMode;
+  receiptQrPhoneOrCode: string;
+  receiptQrLabel: string;
+  receiptQrIncludeAmount: boolean;
+  receiptQrUseTelPrefix: boolean;
 }
 
 export const DEFAULT_FISCAL_PROFILE: StoreFiscalProfile = {
@@ -25,6 +34,13 @@ export const DEFAULT_FISCAL_PROFILE: StoreFiscalProfile = {
   receiptShowIfuInHeader: false,
   receiptFooterLine1: 'Merci de votre visite',
   receiptFooterLine2: 'Propulsé par DIGISOLIA CLOUD',
+  receiptLogoDataUrl: '',
+  receiptQrEnabled: false,
+  receiptQrUssdMode: 'transfer',
+  receiptQrPhoneOrCode: '',
+  receiptQrLabel: 'Scanner pour payer (Orange Money)',
+  receiptQrIncludeAmount: false,
+  receiptQrUseTelPrefix: true,
 };
 
 function fiscalStorageKey(tenantId: string): string {
@@ -63,6 +79,30 @@ export function loadStoreFiscalProfile(tenantId: string): StoreFiscalProfile {
         typeof parsed.receiptFooterLine2 === 'string'
           ? parsed.receiptFooterLine2.trim()
           : DEFAULT_FISCAL_PROFILE.receiptFooterLine2,
+      receiptLogoDataUrl:
+        typeof parsed.receiptLogoDataUrl === 'string' &&
+        parsed.receiptLogoDataUrl.startsWith('data:image/')
+          ? parsed.receiptLogoDataUrl
+          : '',
+      receiptQrEnabled:
+        typeof parsed.receiptQrEnabled === 'boolean'
+          ? parsed.receiptQrEnabled
+          : DEFAULT_FISCAL_PROFILE.receiptQrEnabled,
+      receiptQrUssdMode:
+        parsed.receiptQrUssdMode === 'merchant' ? 'merchant' : 'transfer',
+      receiptQrPhoneOrCode: (parsed.receiptQrPhoneOrCode || '').trim(),
+      receiptQrLabel:
+        typeof parsed.receiptQrLabel === 'string'
+          ? parsed.receiptQrLabel.trim()
+          : DEFAULT_FISCAL_PROFILE.receiptQrLabel,
+      receiptQrIncludeAmount:
+        typeof parsed.receiptQrIncludeAmount === 'boolean'
+          ? parsed.receiptQrIncludeAmount
+          : DEFAULT_FISCAL_PROFILE.receiptQrIncludeAmount,
+      receiptQrUseTelPrefix:
+        typeof parsed.receiptQrUseTelPrefix === 'boolean'
+          ? parsed.receiptQrUseTelPrefix
+          : DEFAULT_FISCAL_PROFILE.receiptQrUseTelPrefix,
     };
   } catch {
     return { ...DEFAULT_FISCAL_PROFILE };
@@ -72,7 +112,7 @@ export function loadStoreFiscalProfile(tenantId: string): StoreFiscalProfile {
 export function saveStoreFiscalProfile(
   tenantId: string,
   profile: StoreFiscalProfile
-): void {
+): boolean {
   try {
     localStorage.setItem(
       fiscalStorageKey(tenantId),
@@ -88,11 +128,99 @@ export function saveStoreFiscalProfile(
         receiptShowIfuInHeader: Boolean(profile.receiptShowIfuInHeader),
         receiptFooterLine1: profile.receiptFooterLine1.trim(),
         receiptFooterLine2: profile.receiptFooterLine2.trim(),
+        receiptLogoDataUrl:
+          typeof profile.receiptLogoDataUrl === 'string' &&
+          profile.receiptLogoDataUrl.startsWith('data:image/')
+            ? profile.receiptLogoDataUrl
+            : '',
+        receiptQrEnabled: Boolean(profile.receiptQrEnabled),
+        receiptQrUssdMode:
+          profile.receiptQrUssdMode === 'merchant' ? 'merchant' : 'transfer',
+        receiptQrPhoneOrCode: profile.receiptQrPhoneOrCode.trim(),
+        receiptQrLabel: profile.receiptQrLabel.trim(),
+        receiptQrIncludeAmount: Boolean(profile.receiptQrIncludeAmount),
+        receiptQrUseTelPrefix: Boolean(profile.receiptQrUseTelPrefix),
       })
     );
+    return true;
   } catch {
-    // ignore storage errors
+    return false;
   }
+}
+
+export function buildReceiptUssdCode(
+  profile: Pick<
+    StoreFiscalProfile,
+    | 'receiptQrEnabled'
+    | 'receiptQrUssdMode'
+    | 'receiptQrPhoneOrCode'
+    | 'receiptQrIncludeAmount'
+    | 'receiptQrUseTelPrefix'
+  >,
+  amountXof?: number
+): { displayText: string; qrPayload: string } | null {
+  if (!profile.receiptQrEnabled) return null;
+  const digits = (profile.receiptQrPhoneOrCode || '').replace(/[^\d]/g, '');
+  if (digits.length < 3) return null;
+
+  const serviceCode = profile.receiptQrUssdMode === 'merchant' ? '10' : '3';
+  const roundedAmount =
+    typeof amountXof === 'number' && Number.isFinite(amountXof)
+      ? Math.round(amountXof)
+      : 0;
+  const ussd =
+    profile.receiptQrIncludeAmount && roundedAmount > 0
+      ? `*144*${serviceCode}*${digits}*${roundedAmount}#`
+      : `*144*${serviceCode}*${digits}#`;
+
+  const qrPayload = profile.receiptQrUseTelPrefix
+    ? `tel:${ussd.replace(/#/g, '%23')}`
+    : ussd;
+
+  return { displayText: ussd, qrPayload };
+}
+
+export async function optimizeReceiptLogoFile(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Veuillez sélectionner une image valide (PNG, JPG ou WebP).');
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error('Image trop volumineuse (maximum 5 Mo).');
+  }
+
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Impossible de lire le fichier image.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Format d’image non pris en charge.'));
+    el.src = rawDataUrl;
+  });
+
+  const maxW = 280;
+  const maxH = 140;
+  const scale = Math.min(1, maxW / (img.width || 1), maxH / (img.height || 1));
+  const targetW = Math.max(1, Math.round((img.width || maxW) * scale));
+  const targetH = Math.max(1, Math.round((img.height || maxH) * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Canvas indisponible pour traiter le logo.');
+  }
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  return canvas.toDataURL('image/png');
 }
 
 const UNITS = [

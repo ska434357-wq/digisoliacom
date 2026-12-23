@@ -18,6 +18,7 @@ import {
   FileSpreadsheet,
   FileText,
   Headphones,
+  Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
   Link2,
@@ -27,6 +28,7 @@ import {
   Package,
   Plus,
   Printer,
+  QrCode,
   Receipt,
   RefreshCw,
   ScanBarcode,
@@ -37,6 +39,7 @@ import {
   Store,
   Trash2,
   Truck,
+  Upload,
   UserPlus,
   Users,
   Volume2,
@@ -135,9 +138,12 @@ import {
 } from '../lib/posAudio';
 import {
   DEFAULT_FISCAL_PROFILE,
+  buildReceiptUssdCode,
   loadStoreFiscalProfile,
+  optimizeReceiptLogoFile,
   saveStoreFiscalProfile,
 } from '../lib/fiscalSettings';
+import { ReceiptQrCode } from './ReceiptQrCode';
 import {
   ResolvedUnitOption,
   formatPackagingSummary,
@@ -346,6 +352,38 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
   const [fiscalForm, setFiscalForm] = useState(() =>
     loadStoreFiscalProfile(tenant.tenantId)
   );
+  const receiptLogoInputRef = useRef<HTMLInputElement | null>(null);
+  const [receiptLogoError, setReceiptLogoError] = useState<string | null>(null);
+  const previewUssdQrInfo = useMemo(
+    () => buildReceiptUssdCode(fiscalForm, 5000),
+    [fiscalForm]
+  );
+
+  const handleSettingsLogoUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setReceiptLogoError(null);
+    try {
+      const dataUrl = await optimizeReceiptLogoFile(file);
+      const next = { ...fiscalForm, receiptLogoDataUrl: dataUrl };
+      setFiscalForm(next);
+      const saved = saveStoreFiscalProfile(tenant.tenantId, next);
+      if (!saved) {
+        setReceiptLogoError(
+          'Impossible de sauvegarder (espace navigateur plein). Essayez une image plus légère.'
+        );
+      } else {
+        setSyncNotice('Logo du reçu enregistré.');
+      }
+    } catch (error) {
+      setReceiptLogoError(
+        error instanceof Error ? error.message : 'Impossible de charger ce logo.'
+      );
+    }
+  };
 
   useEffect(() => {
     setStoreForm({
@@ -3542,13 +3580,15 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                 </div>
               </form>
 
-              {/* Configuration En-tête & Pied de page du Reçu */}
+              {/* Configuration En-tête, Logo, Pied de page & QR USSD du Reçu */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  saveStoreFiscalProfile(tenant.tenantId, fiscalForm);
+                  const saved = saveStoreFiscalProfile(tenant.tenantId, fiscalForm);
                   setSyncNotice(
-                    'En-tête et pied de page du reçu enregistrés (aperçu & Bluetooth ESC/POS).'
+                    saved
+                      ? 'Reçu enregistré (logo, en-tête, pied & QR USSD — aperçu & Bluetooth ESC/POS).'
+                      : 'Échec de sauvegarde locale (espace navigateur plein).'
                   );
                 }}
                 className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4"
@@ -3560,10 +3600,10 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                     </span>
                     <div>
                       <h2 className="text-sm font-semibold text-slate-900">
-                        En-tête & pied de page du reçu (58/80mm & Bluetooth)
+                        Logo, en-tête, pied & QR USSD du reçu (58/80mm & Bluetooth)
                       </h2>
                       <p className="text-xs text-slate-500">
-                        Personnalisez les lignes imprimées en haut et en bas de vos tickets de caisse.
+                        Personnalisez le logo, le texte et le QR code Orange Money (*144*3 / *144*10) de vos reçus et factures A4.
                       </p>
                     </div>
                   </div>
@@ -3579,9 +3619,17 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                         receiptShowIfuInHeader: DEFAULT_FISCAL_PROFILE.receiptShowIfuInHeader,
                         receiptFooterLine1: DEFAULT_FISCAL_PROFILE.receiptFooterLine1,
                         receiptFooterLine2: DEFAULT_FISCAL_PROFILE.receiptFooterLine2,
+                        receiptLogoDataUrl: DEFAULT_FISCAL_PROFILE.receiptLogoDataUrl,
+                        receiptQrEnabled: DEFAULT_FISCAL_PROFILE.receiptQrEnabled,
+                        receiptQrUssdMode: DEFAULT_FISCAL_PROFILE.receiptQrUssdMode,
+                        receiptQrPhoneOrCode: DEFAULT_FISCAL_PROFILE.receiptQrPhoneOrCode,
+                        receiptQrLabel: DEFAULT_FISCAL_PROFILE.receiptQrLabel,
+                        receiptQrIncludeAmount: DEFAULT_FISCAL_PROFILE.receiptQrIncludeAmount,
+                        receiptQrUseTelPrefix: DEFAULT_FISCAL_PROFILE.receiptQrUseTelPrefix,
                       };
                       setFiscalForm(reset);
                       saveStoreFiscalProfile(tenant.tenantId, reset);
+                      setReceiptLogoError(null);
                       setSyncNotice('Modèle de reçu réinitialisé.');
                     }}
                     className="text-xs font-medium text-slate-600 hover:text-slate-900 underline cursor-pointer"
@@ -3592,6 +3640,69 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
 
                 <div className="grid grid-cols-1 lg:grid-cols-5 gap-5 items-start">
                   <div className="lg:col-span-3 space-y-3">
+                    {/* Logo boutique */}
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                          <ImageIcon className="w-4 h-4 text-teal-700" />
+                          Logo sur les reçus et factures A4
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            ref={receiptLogoInputRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            onChange={handleSettingsLogoUpload}
+                            className="hidden"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => receiptLogoInputRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded-lg hover:bg-teal-50 cursor-pointer"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            {fiscalForm.receiptLogoDataUrl ? 'Changer le logo' : 'Importer un logo'}
+                          </button>
+                          {fiscalForm.receiptLogoDataUrl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = { ...fiscalForm, receiptLogoDataUrl: '' };
+                                setFiscalForm(next);
+                                saveStoreFiscalProfile(tenant.tenantId, next);
+                                setSyncNotice('Logo supprimé.');
+                              }}
+                              aria-label="Supprimer le logo"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-lg hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {fiscalForm.receiptLogoDataUrl ? (
+                        <div className="flex items-center gap-3 pt-1">
+                          <img
+                            src={fiscalForm.receiptLogoDataUrl}
+                            alt="Logo actuel du reçu"
+                            className="h-12 max-w-[140px] object-contain bg-white border border-slate-200 rounded p-1"
+                          />
+                          <span className="text-[11px] text-slate-600">
+                            Redimensionné automatiquement pour une impression nette (écran, PDF & Bluetooth ESC/POS).
+                          </span>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-500">
+                          PNG, JPG ou WebP (fond blanc recommandé pour les imprimantes thermiques).
+                        </p>
+                      )}
+                      {receiptLogoError && (
+                        <p className="text-[11px] font-medium text-rose-700">
+                          {receiptLogoError}
+                        </p>
+                      )}
+                    </div>
+
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">
                         Titre d’en-tête du reçu (optionnel — par défaut : {storeForm.name})
@@ -3614,7 +3725,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                       <textarea
                         rows={2}
                         maxLength={160}
-                        placeholder="Ex: Matériaux BTP · Plomberie · Électricité&#10;Ouvert Lun-Sam 07h30 - 19h30"
+                        placeholder="Ex: Commerce général · Vente en gros & détail&#10;Ouvert Lun-Sam 07h30 - 19h30"
                         value={fiscalForm.receiptHeaderSubtitle}
                         onChange={(e) =>
                           setFiscalForm({ ...fiscalForm, receiptHeaderSubtitle: e.target.value })
@@ -3700,16 +3811,169 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                         />
                       </div>
                     </div>
+
+                    {/* QR Code Orange Money USSD */}
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={fiscalForm.receiptQrEnabled}
+                            onChange={(e) =>
+                              setFiscalForm({
+                                ...fiscalForm,
+                                receiptQrEnabled: e.target.checked,
+                              })
+                            }
+                            className="w-4 h-4 accent-teal-700"
+                          />
+                          <QrCode className="w-4 h-4 text-teal-700" />
+                          <span>QR code paiement Orange Money (USSD) au bas du reçu</span>
+                        </label>
+                        {previewUssdQrInfo && (
+                          <span className="font-mono text-xs font-bold text-teal-800">
+                            {previewUssdQrInfo.displayText}
+                          </span>
+                        )}
+                      </div>
+
+                      {fiscalForm.receiptQrEnabled && (
+                        <div className="space-y-2.5 pt-1">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFiscalForm({
+                                  ...fiscalForm,
+                                  receiptQrUssdMode: 'transfer',
+                                })
+                              }
+                              className={`px-3 py-2 text-xs font-medium rounded-lg border text-left cursor-pointer ${
+                                fiscalForm.receiptQrUssdMode === 'transfer'
+                                  ? 'bg-teal-50 border-teal-400 text-teal-900'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="font-semibold">Transfert numéro</div>
+                              <div className="font-mono text-[11px] opacity-80">
+                                *144*3*numéro#
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFiscalForm({
+                                  ...fiscalForm,
+                                  receiptQrUssdMode: 'merchant',
+                                })
+                              }
+                              className={`px-3 py-2 text-xs font-medium rounded-lg border text-left cursor-pointer ${
+                                fiscalForm.receiptQrUssdMode === 'merchant'
+                                  ? 'bg-teal-50 border-teal-400 text-teal-900'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="font-semibold">Paiement marchand / agence</div>
+                              <div className="font-mono text-[11px] opacity-80">
+                                *144*10*numéro agence#
+                              </div>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                                {fiscalForm.receiptQrUssdMode === 'merchant'
+                                  ? 'Numéro agence / Code marchand'
+                                  : 'Numéro Orange Money'}
+                              </label>
+                              <input
+                                type="tel"
+                                placeholder={
+                                  fiscalForm.receiptQrUssdMode === 'merchant'
+                                    ? 'Ex: 123456'
+                                    : 'Ex: 70123456'
+                                }
+                                value={fiscalForm.receiptQrPhoneOrCode}
+                                onChange={(e) =>
+                                  setFiscalForm({
+                                    ...fiscalForm,
+                                    receiptQrPhoneOrCode: e.target.value,
+                                  })
+                                }
+                                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 bg-white rounded-lg"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                                Libellé affiché au-dessus du QR
+                              </label>
+                              <input
+                                type="text"
+                                maxLength={80}
+                                placeholder="Scanner pour payer (Orange Money)"
+                                value={fiscalForm.receiptQrLabel}
+                                onChange={(e) =>
+                                  setFiscalForm({
+                                    ...fiscalForm,
+                                    receiptQrLabel: e.target.value,
+                                  })
+                                }
+                                className="w-full px-3 py-2 text-xs border border-slate-300 bg-white rounded-lg"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+                            <label className="inline-flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={fiscalForm.receiptQrIncludeAmount}
+                                onChange={(e) =>
+                                  setFiscalForm({
+                                    ...fiscalForm,
+                                    receiptQrIncludeAmount: e.target.checked,
+                                  })
+                                }
+                                className="w-4 h-4 accent-teal-700"
+                              />
+                              <span>Inclure automatiquement le montant du ticket</span>
+                            </label>
+                            <label className="inline-flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={fiscalForm.receiptQrUseTelPrefix}
+                                onChange={(e) =>
+                                  setFiscalForm({
+                                    ...fiscalForm,
+                                    receiptQrUseTelPrefix: e.target.checked,
+                                  })
+                                }
+                                className="w-4 h-4 accent-teal-700"
+                              />
+                              <span>Ouvrir le numéroteur au scan (tel:)</span>
+                            </label>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {/* Live miniature thermal ticket preview */}
-                  <div className="lg:col-span-2 bg-slate-50 border border-slate-200 rounded-lg p-3.5 font-mono text-[11px] text-slate-800 space-y-2">
+                  <div className="lg:col-span-2 bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2">
                     <div className="text-[10px] font-sans font-semibold text-slate-500 uppercase tracking-wide">
                       Aperçu ticket thermique
                     </div>
-                    <div className="bg-white border border-slate-200 rounded p-3 space-y-2">
-                      <div className="text-center border-b border-dashed border-slate-300 pb-2 space-y-0.5">
-                        <div className="font-bold uppercase text-xs text-slate-900">
+                    <div className="receipt-text bg-white border border-slate-300 rounded p-3.5 space-y-2 text-[11.5px] font-semibold text-black">
+                      <div className="text-center border-b-2 border-dashed border-black pb-2 space-y-0.5">
+                        {fiscalForm.receiptLogoDataUrl && (
+                          <img
+                            src={fiscalForm.receiptLogoDataUrl}
+                            alt="Aperçu logo"
+                            className="mx-auto mb-1 max-h-12 max-w-[75%] object-contain"
+                          />
+                        )}
+                        <div className="font-bold uppercase text-[13px] text-black leading-tight">
                           {fiscalForm.receiptHeaderTitle || storeForm.name || tenant.name}
                         </div>
                         {fiscalForm.receiptHeaderSubtitle &&
@@ -3718,18 +3982,18 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                             .map((l) => l.trim())
                             .filter(Boolean)
                             .map((line, i) => (
-                              <div key={i} className="text-[10px] text-slate-700">
+                              <div key={i} className="text-[11px] font-semibold text-black">
                                 {line}
                               </div>
                             ))}
                         {fiscalForm.receiptShowDomain && (
-                          <div className="text-[10px] text-slate-500">
+                          <div className="text-[10.5px] font-semibold text-black">
                             {tenant.slug}.digisolia.com
                           </div>
                         )}
                         {fiscalForm.receiptShowAddress &&
                           (storeForm.address || storeForm.city || storeForm.phone) && (
-                            <div className="text-[10px] text-slate-500">
+                            <div className="text-[10.5px] font-semibold text-black">
                               {[storeForm.address, storeForm.city, storeForm.phone]
                                 .filter(Boolean)
                                 .join(' · ')}
@@ -3737,7 +4001,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                           )}
                         {fiscalForm.receiptShowIfuInHeader &&
                           (fiscalForm.ifu || fiscalForm.rccm) && (
-                            <div className="text-[10px] text-slate-500">
+                            <div className="text-[10.5px] font-bold text-black">
                               {[
                                 fiscalForm.ifu ? `IFU : ${fiscalForm.ifu}` : '',
                                 fiscalForm.rccm ? `RCCM : ${fiscalForm.rccm}` : '',
@@ -3748,23 +4012,38 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                           )}
                       </div>
 
-                      <div className="py-1.5 text-[10px] text-slate-400 text-center">
-                        ··· Articles & Total ···
+                      <div className="py-1 text-[11px] font-semibold text-black flex justify-between">
+                        <span>Exemple article</span>
+                        <span className="font-bold">5 000 FCFA</span>
                       </div>
 
-                      <div className="text-center border-t border-dashed border-slate-300 pt-2 space-y-0.5">
+                      <div className="text-center border-t border-dashed border-black pt-2 space-y-0.5">
                         {fiscalForm.receiptFooterLine1 && (
-                          <div className="text-[10px] font-semibold text-slate-700">
+                          <div className="text-[11px] font-bold text-black">
                             {fiscalForm.receiptFooterLine1}
                           </div>
                         )}
                         {fiscalForm.receiptFooterLine2 && (
-                          <div className="text-[10px] text-slate-500">
+                          <div className="text-[10.5px] font-semibold text-black">
                             {fiscalForm.receiptFooterLine2}
                           </div>
                         )}
                         {!fiscalForm.receiptFooterLine1 && !fiscalForm.receiptFooterLine2 && (
                           <div className="text-[10px] text-slate-400">(Pied de page vide)</div>
+                        )}
+
+                        {previewUssdQrInfo && (
+                          <div className="pt-2 mt-1.5 border-t border-dashed border-black space-y-1">
+                            {fiscalForm.receiptQrLabel && (
+                              <div className="text-[10px] font-bold uppercase text-black leading-tight">
+                                {fiscalForm.receiptQrLabel}
+                              </div>
+                            )}
+                            <ReceiptQrCode value={previewUssdQrInfo.qrPayload} size={96} />
+                            <div className="text-[11px] font-bold text-black">
+                              {previewUssdQrInfo.displayText}
+                            </div>
+                          </div>
                         )}
                       </div>
                     </div>

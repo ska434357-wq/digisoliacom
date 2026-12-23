@@ -1,5 +1,9 @@
 import { PAYMENT_METHOD_LABELS, Sale, Tenant } from '../types/digisolia';
-import { StoreFiscalProfile, loadStoreFiscalProfile } from './fiscalSettings';
+import {
+  StoreFiscalProfile,
+  buildReceiptUssdCode,
+  loadStoreFiscalProfile,
+} from './fiscalSettings';
 
 export type ThermalPaperWidth = '58mm' | '80mm';
 
@@ -197,11 +201,113 @@ function splitConfiguredLines(raw: string): string[] {
     .filter(Boolean);
 }
 
+function buildEscPosQrBytes(
+  data: string,
+  paperWidth: ThermalPaperWidth
+): number[] {
+  const clean = data.trim();
+  if (!clean) return [];
+  const encoded = new TextEncoder().encode(clean);
+  if (encoded.length === 0 || encoded.length > 250) return [];
+
+  const moduleSize = paperWidth === '58mm' ? 6 : 7;
+  const storeLen = encoded.length + 3;
+  const pL = storeLen & 0xff;
+  const pH = (storeLen >> 8) & 0xff;
+
+  return [
+    // Select QR model 2
+    0x1d, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00,
+    // Set module size
+    0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, moduleSize,
+    // Set error correction level M (49)
+    0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x31,
+    // Store data in symbol storage area
+    0x1d, 0x28, 0x6b, pL, pH, 0x31, 0x50, 0x30,
+    ...encoded,
+    // Print QR symbol
+    0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30,
+  ];
+}
+
+async function imageDataUrlToEscPosRaster(
+  dataUrl: string,
+  paperWidth: ThermalPaperWidth
+): Promise<number[]> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return [];
+  if (typeof document === 'undefined' || typeof Image === 'undefined') return [];
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Impossible de décoder le logo.'));
+    el.src = dataUrl;
+  });
+
+  // Cap logo width so it prints centered & crisp and transfers quickly over BLE
+  const maxW = paperWidth === '58mm' ? 224 : 288;
+  const maxH = paperWidth === '58mm' ? 96 : 120;
+  const scale = Math.min(1, maxW / (img.width || 1), maxH / (img.height || 1));
+  const rawW = Math.max(8, Math.round((img.width || maxW) * scale));
+  // Align width to multiple of 8 pixels for GS v 0 byte packing
+  const widthPx = Math.ceil(rawW / 8) * 8;
+  const heightPx = Math.max(8, Math.round((img.height || maxH) * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = widthPx;
+  canvas.height = heightPx;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return [];
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, widthPx, heightPx);
+  const drawW = Math.max(1, Math.round((img.width || widthPx) * scale));
+  const drawX = Math.floor((widthPx - drawW) / 2);
+  ctx.drawImage(img, drawX, 0, drawW, heightPx);
+
+  const imgData = ctx.getImageData(0, 0, widthPx, heightPx).data;
+  const widthBytes = widthPx / 8;
+  const bytes: number[] = [
+    // Center align
+    0x1b, 0x61, 0x01,
+    // GS v 0 m xL xH yL yH (normal raster bit image)
+    0x1d, 0x76, 0x30, 0x00,
+    widthBytes & 0xff,
+    (widthBytes >> 8) & 0xff,
+    heightPx & 0xff,
+    (heightPx >> 8) & 0xff,
+  ];
+
+  for (let y = 0; y < heightPx; y++) {
+    for (let xByte = 0; xByte < widthBytes; xByte++) {
+      let packed = 0;
+      for (let bit = 0; bit < 8; bit++) {
+        const x = xByte * 8 + bit;
+        const idx = (y * widthPx + x) * 4;
+        const r = imgData[idx];
+        const g = imgData[idx + 1];
+        const b = imgData[idx + 2];
+        const a = imgData[idx + 3];
+        // Blend alpha on white background then threshold for sharp thermal print
+        const lum =
+          a < 128 ? 255 : 0.299 * r + 0.587 * g + 0.114 * b;
+        if (lum < 175) {
+          packed |= 1 << (7 - bit);
+        }
+      }
+      bytes.push(packed);
+    }
+  }
+  bytes.push(0x0a); // Line feed after logo
+  return bytes;
+}
+
 export function buildEscPosReceiptPayload(
   sale: Sale,
   tenant: Tenant,
   paperWidth: ThermalPaperWidth = currentStatus.paperWidth,
-  profileOverride?: StoreFiscalProfile
+  profileOverride?: StoreFiscalProfile,
+  logoRasterBytes?: number[]
 ): Uint8Array {
   const profile = profileOverride || loadStoreFiscalProfile(tenant.tenantId);
   const cols = paperWidth === '58mm' ? 32 : 48;
@@ -225,17 +331,27 @@ export function buildEscPosReceiptPayload(
     }
   };
 
-  // ESC @ - Initialize printer
-  pushBytes([0x1b, 0x40]);
+  // ESC @ - Initialize printer + slightly taller line spacing for crisp readability
+  pushBytes([0x1b, 0x40, 0x1b, 0x33, 0x20]);
+
+  // Optional logo raster at top
+  if (logoRasterBytes && logoRasterBytes.length > 0) {
+    pushBytes(logoRasterBytes);
+  }
+
   // Align center + Double height/width + Bold for store title
   pushBytes([0x1b, 0x61, 0x01, 0x1b, 0x45, 0x01, 0x1d, 0x21, 0x11]);
   const headerTitle = (profile.receiptHeaderTitle || tenant.name).trim();
-  pushText(headerTitle.toUpperCase().slice(0, cols));
-  // Normal size + Bold off
-  pushBytes([0x1d, 0x21, 0x00, 0x1b, 0x45, 0x00]);
+  const dblCols = Math.max(12, Math.floor(cols / 2));
+  for (const titleLine of wrapTextLines(headerTitle.toUpperCase(), dblCols)) {
+    pushText(titleLine);
+  }
+  // Normal size, keep emphasized bold for crisp thermal contrast on header lines
+  pushBytes([0x1d, 0x21, 0x00, 0x1b, 0x45, 0x01]);
   if (profile.receiptHeaderSubtitle) {
     pushCenteredWrapped(profile.receiptHeaderSubtitle);
   }
+  pushBytes([0x1b, 0x45, 0x00]);
   if (profile.receiptShowDomain) {
     pushText(`${tenant.slug}.digisolia.com`);
   }
@@ -252,22 +368,29 @@ export function buildEscPosReceiptPayload(
       .join(' - ');
     pushCenteredWrapped(fiscalParts);
   }
+  pushBytes([0x1b, 0x45, 0x01]);
   pushText(sep);
+  pushBytes([0x1b, 0x45, 0x00]);
 
-  // Left align metadata
-  pushBytes([0x1b, 0x61, 0x00]);
-  const dateDisplay = new Date(sale.localCreatedAt).toLocaleString('fr-FR', {
-    dateStyle: 'short',
-    timeStyle: 'short',
-  });
+  // Left align metadata (bold for high visibility)
+  pushBytes([0x1b, 0x61, 0x00, 0x1b, 0x45, 0x01]);
+  const parsedDate = sale.localCreatedAt ? new Date(sale.localCreatedAt) : null;
+  const dateDisplay =
+    parsedDate && !Number.isNaN(parsedDate.getTime())
+      ? parsedDate.toLocaleString('fr-FR', {
+          dateStyle: 'short',
+          timeStyle: 'short',
+        })
+      : 'Date inconnue';
   pushText(padPair('Ticket:', sale.clientTxId.slice(0, 18), cols));
   pushText(padPair('Date:', dateDisplay, cols));
   pushText(padPair('Caissier:', sale.cashierName.slice(0, 20), cols));
   pushText(padPair('Client:', (sale.customerName || 'Client comptoir').slice(0, 20), cols));
   pushText(sep);
 
-  // Line items
+  // Line items (bold item names & line totals for readability)
   for (const item of sale.items) {
+    pushBytes([0x1b, 0x45, 0x01]);
     for (const nameLine of wrapTextLines(item.name, cols)) {
       pushText(nameLine);
     }
@@ -279,10 +402,12 @@ export function buildEscPosReceiptPayload(
         cols
       )
     );
+    pushBytes([0x1b, 0x45, 0x00]);
     if (item.conversionFactor && item.conversionFactor > 1 && item.baseQuantityDeducted) {
       pushText(`  (= ${item.baseQuantityDeducted} ${item.baseUnitName || 'u.'})`);
     }
   }
+  pushBytes([0x1b, 0x45, 0x01]);
   pushText(sep);
 
   // Totals
@@ -293,7 +418,7 @@ export function buildEscPosReceiptPayload(
   pushText(dblSep);
   pushBytes([0x1b, 0x45, 0x01, 0x1d, 0x21, 0x01]);
   pushText(padPair('TOTAL', formatXofPlain(sale.totalXof), cols));
-  pushBytes([0x1d, 0x21, 0x00, 0x1b, 0x45, 0x00]);
+  pushBytes([0x1d, 0x21, 0x00, 0x1b, 0x45, 0x01]);
   pushText(dblSep);
 
   // Payment breakdown
@@ -308,12 +433,33 @@ export function buildEscPosReceiptPayload(
   // Footer
   pushBytes([0x1b, 0x61, 0x01]);
   if (profile.receiptFooterLine1) {
+    pushBytes([0x1b, 0x45, 0x01]);
     pushCenteredWrapped(profile.receiptFooterLine1);
   }
   if (profile.receiptFooterLine2) {
+    pushBytes([0x1b, 0x45, 0x00]);
     pushCenteredWrapped(profile.receiptFooterLine2);
   }
-  pushBytes([0x1b, 0x64, 0x04]); // Feed 4 lines
+
+  // Optional Orange Money USSD QR Code
+  const qrInfo = buildReceiptUssdCode(profile, sale.totalXof);
+  if (qrInfo) {
+    pushBytes([0x0a, 0x1b, 0x61, 0x01]);
+    if (profile.receiptQrLabel) {
+      pushBytes([0x1b, 0x45, 0x01]);
+      pushCenteredWrapped(profile.receiptQrLabel);
+    }
+    const qrBytes = buildEscPosQrBytes(qrInfo.qrPayload, paperWidth);
+    if (qrBytes.length > 0) {
+      pushBytes(qrBytes);
+      pushBytes([0x0a]);
+    }
+    pushBytes([0x1b, 0x45, 0x01]);
+    pushText(qrInfo.displayText);
+    pushBytes([0x1b, 0x45, 0x00]);
+  }
+
+  pushBytes([0x1b, 0x45, 0x00, 0x1b, 0x64, 0x04]); // Feed 4 lines
   pushBytes([0x1d, 0x56, 0x42, 0x00]); // Partial cut
 
   return new Uint8Array(chunks);
@@ -322,7 +468,8 @@ export function buildEscPosReceiptPayload(
 export function buildEscPosTestPayload(
   tenant: Tenant,
   paperWidth: ThermalPaperWidth = currentStatus.paperWidth,
-  profileOverride?: StoreFiscalProfile
+  profileOverride?: StoreFiscalProfile,
+  logoRasterBytes?: number[]
 ): Uint8Array {
   const profile = profileOverride || loadStoreFiscalProfile(tenant.tenantId);
   const cols = paperWidth === '58mm' ? 32 : 48;
@@ -336,11 +483,14 @@ export function buildEscPosTestPayload(
     for (const b of encoded) chunks.push(b);
   };
 
-  pushBytes([0x1b, 0x40]);
+  pushBytes([0x1b, 0x40, 0x1b, 0x33, 0x20]);
+  if (logoRasterBytes && logoRasterBytes.length > 0) {
+    pushBytes(logoRasterBytes);
+  }
   pushBytes([0x1b, 0x61, 0x01, 0x1b, 0x45, 0x01]);
   pushText('TEST IMPRESSION BLUETOOTH');
-  pushBytes([0x1b, 0x45, 0x00]);
   pushText((profile.receiptHeaderTitle || tenant.name).trim());
+  pushBytes([0x1b, 0x45, 0x00]);
   if (profile.receiptHeaderSubtitle) {
     for (const line of splitConfiguredLines(profile.receiptHeaderSubtitle)) {
       for (const wrapped of wrapTextLines(line, cols)) pushText(wrapped);
@@ -349,6 +499,7 @@ export function buildEscPosTestPayload(
   if (profile.receiptShowDomain) {
     pushText(`${tenant.slug}.digisolia.com`);
   }
+  pushBytes([0x1b, 0x45, 0x01]);
   pushText('-'.repeat(cols));
   pushBytes([0x1b, 0x61, 0x00]);
   pushText(padPair('Largeur papier:', paperWidth, cols));
@@ -368,7 +519,20 @@ export function buildEscPosTestPayload(
       for (const wrapped of wrapTextLines(line, cols)) pushText(wrapped);
     }
   }
-  pushBytes([0x1b, 0x64, 0x04]);
+  const qrInfo = buildReceiptUssdCode(profile);
+  if (qrInfo) {
+    pushBytes([0x0a, 0x1b, 0x61, 0x01]);
+    if (profile.receiptQrLabel) {
+      pushText(profile.receiptQrLabel.slice(0, cols));
+    }
+    const qrBytes = buildEscPosQrBytes(qrInfo.qrPayload, paperWidth);
+    if (qrBytes.length > 0) {
+      pushBytes(qrBytes);
+      pushBytes([0x0a]);
+    }
+    pushText(qrInfo.displayText);
+  }
+  pushBytes([0x1b, 0x45, 0x00, 0x1b, 0x64, 0x04]);
   pushBytes([0x1d, 0x56, 0x42, 0x00]);
   return new Uint8Array(chunks);
 }
@@ -521,7 +685,25 @@ export async function printSaleViaBluetooth(
   paperWidth: ThermalPaperWidth = currentStatus.paperWidth,
   profileOverride?: StoreFiscalProfile
 ): Promise<void> {
-  const payload = buildEscPosReceiptPayload(sale, tenant, paperWidth, profileOverride);
+  const profile = profileOverride || loadStoreFiscalProfile(tenant.tenantId);
+  let logoBytes: number[] | undefined;
+  if (profile.receiptLogoDataUrl) {
+    try {
+      logoBytes = await imageDataUrlToEscPosRaster(
+        profile.receiptLogoDataUrl,
+        paperWidth
+      );
+    } catch {
+      logoBytes = undefined;
+    }
+  }
+  const payload = buildEscPosReceiptPayload(
+    sale,
+    tenant,
+    paperWidth,
+    profile,
+    logoBytes
+  );
   await ensureConnectedAndWrite(payload);
 }
 
@@ -530,6 +712,18 @@ export async function printTestTicketViaBluetooth(
   paperWidth: ThermalPaperWidth = currentStatus.paperWidth,
   profileOverride?: StoreFiscalProfile
 ): Promise<void> {
-  const payload = buildEscPosTestPayload(tenant, paperWidth, profileOverride);
+  const profile = profileOverride || loadStoreFiscalProfile(tenant.tenantId);
+  let logoBytes: number[] | undefined;
+  if (profile.receiptLogoDataUrl) {
+    try {
+      logoBytes = await imageDataUrlToEscPosRaster(
+        profile.receiptLogoDataUrl,
+        paperWidth
+      );
+    } catch {
+      logoBytes = undefined;
+    }
+  }
+  const payload = buildEscPosTestPayload(tenant, paperWidth, profile, logoBytes);
   await ensureConnectedAndWrite(payload);
 }
