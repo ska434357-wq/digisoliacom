@@ -58,6 +58,13 @@ import {
   roundQty,
 } from '../lib/quincaillerieEngine';
 
+export function getEffectiveUserEmail(user: User): string {
+  if (user.email && user.email.trim()) {
+    return user.email.trim().slice(0, 180);
+  }
+  return `${user.uid}@code.digisolia.local`.slice(0, 180);
+}
+
 export async function ensureUserProfile(user: User): Promise<UserProfile> {
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
@@ -66,13 +73,14 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
     if (snap.exists()) {
       return snap.data() as UserProfile;
     }
+    const effectiveEmail = getEffectiveUserEmail(user);
     const profile: Omit<UserProfile, 'createdAt' | 'updatedAt'> & {
       createdAt: ReturnType<typeof serverTimestamp>;
       updatedAt: ReturnType<typeof serverTimestamp>;
     } = {
       uid: user.uid,
-      name: (user.displayName || user.email?.split('@')[0] || 'Utilisateur').slice(0, 120),
-      email: (user.email || '').slice(0, 180),
+      name: (user.displayName || user.email?.split('@')[0] || 'Caissier').slice(0, 120),
+      email: effectiveEmail,
       activeTenantId: '',
       preferredSubdomain: '',
       createdAt: serverTimestamp(),
@@ -507,7 +515,7 @@ export async function createTenantWorkspace(
     logId,
     tenantId,
     actorUid: user.uid,
-    actorEmail: (user.email || 'system').slice(0, 180),
+    actorEmail: getEffectiveUserEmail(user),
     actorRole: 'admin',
     action: 'TENANT_CREATED',
     targetType: 'tenant',
@@ -808,7 +816,7 @@ export async function createSupportTicket(
       tenantId: tenant.tenantId,
       tenantName: tenant.name.slice(0, 120),
       requesterUid: user.uid,
-      requesterEmail: (user.email || '').slice(0, 180),
+      requesterEmail: getEffectiveUserEmail(user),
       subject: subject.trim().slice(0, 140),
       description: description.trim().slice(0, 1000),
       priority,
@@ -1147,7 +1155,7 @@ export async function bulkImportProducts(
       logId,
       tenantId,
       actorUid: user.uid,
-      actorEmail: (user.email || 'utilisateur').slice(0, 180),
+      actorEmail: getEffectiveUserEmail(user),
       actorRole,
       action: 'PRODUCTS_BULK_IMPORT',
       targetType: 'product',
@@ -1479,7 +1487,7 @@ export async function transferStockBetweenWarehouses(
     logId,
     tenantId,
     actorUid: user.uid,
-    actorEmail: (user.email || 'utilisateur').slice(0, 180),
+    actorEmail: getEffectiveUserEmail(user),
     actorRole,
     action: 'STOCK_TRANSFER',
     targetType: 'product',
@@ -1554,7 +1562,7 @@ export async function reverseStockMovement(
     logId,
     tenantId,
     actorUid: user.uid,
-    actorEmail: (user.email || 'utilisateur').slice(0, 180),
+    actorEmail: getEffectiveUserEmail(user),
     actorRole,
     action: 'STOCK_MOVEMENT_REVERSED',
     targetType: 'stock_movement',
@@ -1621,7 +1629,18 @@ export async function commitStockReception(
 
   const batch = writeBatch(db);
 
-  for (const line of capped) {
+  // Accumulate per-product mutations so multiple lines for the same product compound properly
+  const productState = new Map<
+    string,
+    {
+      stockQuantity: number;
+      purchasePriceXof: number;
+      warehouseStocks: Record<string, number>;
+    }
+  >();
+
+  for (let lineIdx = 0; lineIdx < capped.length; lineIdx += 1) {
+    const line = capped[lineIdx];
     const allowDec = Boolean(line.product.allowDecimal);
     const factor = Number(line.conversionFactor) > 0 ? Number(line.conversionFactor) : 1;
     const inputQty = roundQty(Math.max(0, Number(line.inputQuantity) || 0), allowDec || factor % 1 !== 0);
@@ -1635,21 +1654,30 @@ export async function commitStockReception(
     const lineTotalXof = Math.round(inputQty * purchaseUnitCostXof);
     totalCostXof += lineTotalXof;
 
-    const prevGlobal = Math.max(0, line.product.stockQuantity);
+    const current = productState.get(line.product.productId) || {
+      stockQuantity: Math.max(0, line.product.stockQuantity),
+      purchasePriceXof: line.product.purchasePriceXof,
+      warehouseStocks: { ...(line.product.warehouseStocks || {}) },
+    };
+
+    const prevGlobal = current.stockQuantity;
     const nextGlobal = roundQty(prevGlobal + baseAdded, allowDec);
     const nextCmp = computeWeightedAverageCost(
       prevGlobal,
-      line.product.purchasePriceXof,
+      current.purchasePriceXof,
       baseAdded,
       baseUnitCostXof
     );
 
-    const prevWh = getWarehouseProductStock(line.product, input.warehouse.warehouseId);
+    const prevWh = getWarehouseProductStock(
+      { ...line.product, stockQuantity: prevGlobal, warehouseStocks: current.warehouseStocks },
+      input.warehouse.warehouseId
+    );
     const nextWh = roundQty(prevWh + baseAdded, allowDec);
-    const nextWhMap: Record<string, number> = {
-      ...(line.product.warehouseStocks || {}),
-      [input.warehouse.warehouseId]: nextWh,
-    };
+    current.stockQuantity = nextGlobal;
+    current.purchasePriceXof = nextCmp;
+    current.warehouseStocks[input.warehouse.warehouseId] = nextWh;
+    productState.set(line.product.productId, current);
 
     items.push({
       productId: line.product.productId,
@@ -1665,14 +1693,7 @@ export async function commitStockReception(
       lineTotalXof,
     });
 
-    batch.update(doc(db, `tenants/${tenantId}/products`, line.product.productId), {
-      stockQuantity: nextGlobal,
-      purchasePriceXof: nextCmp,
-      warehouseStocks: nextWhMap,
-      updatedAt: serverTimestamp(),
-    });
-
-    const movId = sanitizeId('mov', line.product.sku);
+    const movId = `${sanitizeId('mov', line.product.sku).slice(0, 58)}_${lineIdx}`;
     batch.set(doc(db, `tenants/${tenantId}/stock_movements`, movId), {
       movementId: movId,
       tenantId,
@@ -1693,6 +1714,15 @@ export async function commitStockReception(
       actorUid: user.uid,
       actorName,
       createdAt: serverTimestamp(),
+    });
+  }
+
+  for (const [productId, state] of productState.entries()) {
+    batch.update(doc(db, `tenants/${tenantId}/products`, productId), {
+      stockQuantity: state.stockQuantity,
+      purchasePriceXof: state.purchasePriceXof,
+      warehouseStocks: state.warehouseStocks,
+      updatedAt: serverTimestamp(),
     });
   }
 
@@ -1722,7 +1752,7 @@ export async function commitStockReception(
     logId,
     tenantId,
     actorUid: user.uid,
-    actorEmail: (user.email || 'utilisateur').slice(0, 180),
+    actorEmail: getEffectiveUserEmail(user),
     actorRole,
     action: 'STOCK_RECEPTION_VALIDATED',
     targetType: 'stock_reception',
@@ -1763,25 +1793,35 @@ export async function cancelStockReception(
     updatedAt: serverTimestamp(),
   });
 
-  for (const item of reception.items) {
+  const productState = new Map<
+    string,
+    {
+      stockQuantity: number;
+      warehouseStocks: Record<string, number>;
+    }
+  >();
+
+  for (let itemIdx = 0; itemIdx < reception.items.length; itemIdx += 1) {
+    const item = reception.items[itemIdx];
     const prod = productsSnapshot.find((p) => p.productId === item.productId);
     if (!prod) continue;
     const allowDec = Boolean(prod.allowDecimal);
-    const prevGlobal = Math.max(0, prod.stockQuantity);
+    const current = productState.get(prod.productId) || {
+      stockQuantity: Math.max(0, prod.stockQuantity),
+      warehouseStocks: { ...(prod.warehouseStocks || {}) },
+    };
+    const prevGlobal = current.stockQuantity;
     const nextGlobal = roundQty(Math.max(0, prevGlobal - item.baseQuantityAdded), allowDec);
-    const prevWh = getWarehouseProductStock(prod, reception.warehouseId);
+    const prevWh = getWarehouseProductStock(
+      { ...prod, stockQuantity: prevGlobal, warehouseStocks: current.warehouseStocks },
+      reception.warehouseId
+    );
     const nextWh = roundQty(Math.max(0, prevWh - item.baseQuantityAdded), allowDec);
+    current.stockQuantity = nextGlobal;
+    current.warehouseStocks[reception.warehouseId] = nextWh;
+    productState.set(prod.productId, current);
 
-    batch.update(doc(db, `tenants/${tenantId}/products`, prod.productId), {
-      stockQuantity: nextGlobal,
-      warehouseStocks: {
-        ...(prod.warehouseStocks || {}),
-        [reception.warehouseId]: nextWh,
-      },
-      updatedAt: serverTimestamp(),
-    });
-
-    const movId = sanitizeId('mov', 'can');
+    const movId = `${sanitizeId('mov', 'can').slice(0, 58)}_${itemIdx}`;
     batch.set(doc(db, `tenants/${tenantId}/stock_movements`, movId), {
       movementId: movId,
       tenantId,
@@ -1804,12 +1844,20 @@ export async function cancelStockReception(
     });
   }
 
+  for (const [productId, state] of productState.entries()) {
+    batch.update(doc(db, `tenants/${tenantId}/products`, productId), {
+      stockQuantity: state.stockQuantity,
+      warehouseStocks: state.warehouseStocks,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
   const logId = sanitizeId('log', 'reccan');
   batch.set(doc(db, `tenants/${tenantId}/audit_logs`, logId), {
     logId,
     tenantId,
     actorUid: user.uid,
-    actorEmail: (user.email || 'utilisateur').slice(0, 180),
+    actorEmail: getEffectiveUserEmail(user),
     actorRole,
     action: 'STOCK_RECEPTION_CANCELLED',
     targetType: 'stock_reception',
@@ -2005,7 +2053,7 @@ export async function updateMemberRoleOrStatus(
       logId,
       tenantId,
       actorUid: actor.uid,
-      actorEmail: (actor.email || '').slice(0, 180),
+      actorEmail: getEffectiveUserEmail(actor),
       actorRole: 'admin',
       action: 'MEMBER_UPDATED',
       targetType: 'member',
@@ -2071,54 +2119,77 @@ export async function commitOnlineSale(input: CheckoutInput): Promise<Sale> {
 
   batch.set(doc(db, `tenants/${input.tenantId}/sales`, clientTxId), salePayload);
 
-  for (const line of input.items) {
-    const prod = input.productsSnapshot.find((p) => p.productId === line.productId);
-    if (prod) {
-      const allowDec = Boolean(prod.allowDecimal);
-      const deductBase = roundQty(
-        Math.max(0, line.baseQuantityDeducted ?? line.quantity),
-        allowDec
-      );
-      const prevStock = Math.max(0, prod.stockQuantity);
-      const nextStock = roundQty(Math.max(0, prevStock - deductBase), allowDec);
-
-      const prodUpdate: Record<string, unknown> = {
-        stockQuantity: nextStock,
-        updatedAt: serverTimestamp(),
-      };
-
-      if (line.warehouseId) {
-        const prevWh = getWarehouseProductStock(prod, line.warehouseId);
-        const nextWh = roundQty(Math.max(0, prevWh - deductBase), allowDec);
-        prodUpdate.warehouseStocks = {
-          ...(prod.warehouseStocks || {}),
-          [line.warehouseId]: nextWh,
-        };
-      }
-
-      batch.update(doc(db, `tenants/${input.tenantId}/products`, line.productId), prodUpdate);
-
-      const movId = sanitizeId('mov', line.sku);
-      batch.set(doc(db, `tenants/${input.tenantId}/stock_movements`, movId), {
-        movementId: movId,
-        tenantId: input.tenantId,
-        productId: line.productId,
-        productName: line.name.slice(0, 120),
-        type: 'sale',
-        quantityDelta: -deductBase,
-        previousStock: prevStock,
-        newStock: nextStock,
-        reason: `Vente ${line.quantity} ${line.unitName || prod.unit} (${clientTxId})`.slice(0, 200),
-        warehouseId: (line.warehouseId || '').slice(0, 64),
-        unitName: (line.unitName || prod.unit).slice(0, 32),
-        conversionFactor: line.conversionFactor || 1,
-        inputQuantity: line.quantity,
-        referenceDocument: clientTxId.slice(0, 80),
-        actorUid: input.user.uid,
-        actorName: cashierName,
-        createdAt: serverTimestamp(),
-      });
+  const productState = new Map<
+    string,
+    {
+      stockQuantity: number;
+      warehouseStocks: Record<string, number>;
+      touchedWarehouse: boolean;
     }
+  >();
+
+  for (let lineIdx = 0; lineIdx < input.items.length; lineIdx += 1) {
+    const line = input.items[lineIdx];
+    const prod = input.productsSnapshot.find((p) => p.productId === line.productId);
+    if (!prod) continue;
+
+    const allowDec = Boolean(prod.allowDecimal);
+    const deductBase = roundQty(
+      Math.max(0, line.baseQuantityDeducted ?? line.quantity),
+      allowDec
+    );
+    const current = productState.get(line.productId) || {
+      stockQuantity: Math.max(0, prod.stockQuantity),
+      warehouseStocks: { ...(prod.warehouseStocks || {}) },
+      touchedWarehouse: false,
+    };
+
+    const prevStock = current.stockQuantity;
+    const nextStock = roundQty(Math.max(0, prevStock - deductBase), allowDec);
+    current.stockQuantity = nextStock;
+
+    if (line.warehouseId) {
+      const prevWh = getWarehouseProductStock(
+        { ...prod, stockQuantity: prevStock, warehouseStocks: current.warehouseStocks },
+        line.warehouseId
+      );
+      const nextWh = roundQty(Math.max(0, prevWh - deductBase), allowDec);
+      current.warehouseStocks[line.warehouseId] = nextWh;
+      current.touchedWarehouse = true;
+    }
+    productState.set(line.productId, current);
+
+    const movId = `${sanitizeId('mov', line.sku).slice(0, 58)}_${lineIdx}`;
+    batch.set(doc(db, `tenants/${input.tenantId}/stock_movements`, movId), {
+      movementId: movId,
+      tenantId: input.tenantId,
+      productId: line.productId,
+      productName: line.name.slice(0, 120),
+      type: 'sale',
+      quantityDelta: -deductBase,
+      previousStock: prevStock,
+      newStock: nextStock,
+      reason: `Vente ${line.quantity} ${line.unitName || prod.unit} (${clientTxId})`.slice(0, 200),
+      warehouseId: (line.warehouseId || '').slice(0, 64),
+      unitName: (line.unitName || prod.unit).slice(0, 32),
+      conversionFactor: line.conversionFactor || 1,
+      inputQuantity: line.quantity,
+      referenceDocument: clientTxId.slice(0, 80),
+      actorUid: input.user.uid,
+      actorName: cashierName,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  for (const [productId, state] of productState.entries()) {
+    const prodUpdate: Record<string, unknown> = {
+      stockQuantity: state.stockQuantity,
+      updatedAt: serverTimestamp(),
+    };
+    if (state.touchedWarehouse) {
+      prodUpdate.warehouseStocks = state.warehouseStocks;
+    }
+    batch.update(doc(db, `tenants/${input.tenantId}/products`, productId), prodUpdate);
   }
 
   if (input.registerId) {
@@ -2223,7 +2294,7 @@ export async function createTenantAccessCode(
       logId,
       tenantId: tenant.tenantId,
       actorUid: createdBy.uid,
-      actorEmail: (createdBy.email || 'admin').slice(0, 180),
+      actorEmail: getEffectiveUserEmail(createdBy),
       actorRole: 'admin',
       action: 'ACCESS_CODE_CREATED',
       targetType: 'access_code',
@@ -2313,12 +2384,13 @@ export async function claimTenantAccessCode(
 
   const nextUses = codeData.usesCount + 1;
   const nextStatus = nextUses >= codeData.maxUses ? 'used' : 'active';
+  const effectiveEmail = getEffectiveUserEmail(user);
   const memberData = {
     uid: user.uid,
     tenantId: codeData.tenantId,
     tenantOwnerUid: codeData.tenantOwnerUid,
-    email: (user.email || '').slice(0, 180),
-    name: (user.displayName || user.email?.split('@')[0] || 'Commerçant').slice(0, 120),
+    email: effectiveEmail,
+    name: (user.displayName || user.email?.split('@')[0] || codeData.label || 'Caissier').slice(0, 120),
     role: codeData.role,
     status: 'active' as const,
     assignedRegisterId: 'reg_main',
@@ -2342,7 +2414,7 @@ export async function claimTenantAccessCode(
     logId,
     tenantId: codeData.tenantId,
     actorUid: user.uid,
-    actorEmail: (user.email || 'utilisateur').slice(0, 180),
+    actorEmail: effectiveEmail,
     actorRole: codeData.role,
     action: 'ACCESS_CODE_CLAIMED',
     targetType: 'access_code',
@@ -2426,7 +2498,7 @@ export async function createAccountingEntry(
     logId,
     tenantId,
     actorUid: user.uid,
-    actorEmail: (user.email || 'utilisateur').slice(0, 180),
+    actorEmail: getEffectiveUserEmail(user),
     actorRole,
     action: input.entryType === 'income' ? 'ACCOUNTING_INCOME_ADDED' : 'ACCOUNTING_EXPENSE_ADDED',
     targetType: 'accounting_entry',
@@ -2456,7 +2528,7 @@ export async function removeAccountingEntry(
     logId,
     tenantId,
     actorUid: user.uid,
-    actorEmail: (user.email || 'utilisateur').slice(0, 180),
+    actorEmail: getEffectiveUserEmail(user),
     actorRole,
     action: 'ACCOUNTING_ENTRY_DELETED',
     targetType: 'accounting_entry',
@@ -2620,7 +2692,7 @@ export async function commitInventorySession(
     logId,
     tenantId,
     actorUid: user.uid,
-    actorEmail: (user.email || 'utilisateur').slice(0, 180),
+    actorEmail: getEffectiveUserEmail(user),
     actorRole,
     action: input.appliedToStock ? 'INVENTORY_RECONCILED' : 'INVENTORY_COUNT_SAVED',
     targetType: 'inventory_session',

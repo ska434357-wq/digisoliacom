@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
-import { auth, db, testConnection } from './lib/firebase';
+import { auth, db, signOutUser, testConnection } from './lib/firebase';
 import {
   Plan,
   SUPER_ADMIN_EMAIL,
@@ -74,6 +74,8 @@ export default function App() {
   const [allPayments, setAllPayments] = useState<SubscriptionPayment[]>([]);
   const [allTickets, setAllTickets] = useState<SupportTicket[]>([]);
   const [pendingCodeError, setPendingCodeError] = useState<string | null>(null);
+  const membershipsRef = useRef<TenantMember[]>(memberships);
+  membershipsRef.current = memberships;
 
   useEffect(() => {
     testConnection();
@@ -87,7 +89,13 @@ export default function App() {
         setMemberships([]);
         setPendingInvites([]);
         setAllTenants([]);
+        setAllAccessCodes([]);
+        setAllPayments([]);
+        setAllTickets([]);
         setActiveTenant(null);
+        setActiveMemberDoc(null);
+        setMemberResolved(false);
+        setTenantResolved(false);
         setSelectedTenantId('');
         setMode('launcher');
         setAuthReady(true);
@@ -98,7 +106,7 @@ export default function App() {
         const profile = await ensureUserProfile(nextUser);
         let adminFlag =
           nextUser.emailVerified && nextUser.email === SUPER_ADMIN_EMAIL;
-        if (!adminFlag) {
+        if (!adminFlag && !nextUser.isAnonymous) {
           try {
             const adminSnap = await getDoc(doc(db, 'admins', nextUser.uid));
             adminFlag = adminSnap.exists();
@@ -137,6 +145,10 @@ export default function App() {
             setPendingCodeError(
               err instanceof Error ? err.message : "Code d'accès invalide ou expiré."
             );
+            if (nextUser.isAnonymous) {
+              await signOutUser().catch(() => {});
+              return;
+            }
             setMode('launcher');
             return;
           }
@@ -157,12 +169,16 @@ export default function App() {
       } catch (err) {
         console.warn("Erreur d'initialisation du profil utilisateur :", err);
         setPendingCodeError(
-          !nextUser.emailVerified
+          !nextUser.isAnonymous && !nextUser.emailVerified
             ? 'Veuillez vérifier votre adresse e-mail Google avant d’accéder à votre espace.'
             : err instanceof Error
             ? err.message
             : 'Impossible de charger votre profil utilisateur.'
         );
+        if (nextUser.isAnonymous) {
+          await signOutUser().catch(() => {});
+          return;
+        }
         setMode('launcher');
       } finally {
         setAuthReady(true);
@@ -178,7 +194,7 @@ export default function App() {
     const unsubs: Array<() => void> = [];
     unsubs.push(subscribePlans(setPlans));
     unsubs.push(subscribeUserMemberships(user.uid, setMemberships));
-    if (user.email) {
+    if (!user.isAnonymous && user.email) {
       unsubs.push(subscribePendingInvitesForEmail(user.email, setPendingInvites));
     }
     return () => unsubs.forEach((u) => u());
@@ -240,7 +256,7 @@ export default function App() {
           return;
         }
 
-        const mirror = memberships.find((m) => m.tenantId === selectedTenantId);
+        const mirror = membershipsRef.current.find((m) => m.tenantId === selectedTenantId);
         if (!mirror || mirror.role !== member.role || mirror.status !== member.status) {
           syncOwnMembershipMirror(user.uid, member).catch(() => {});
         }
@@ -270,6 +286,8 @@ export default function App() {
     };
   }, [authReady, user, selectedTenantId, mode]);
 
+  const isActiveMember = activeMemberDoc?.status === 'active';
+
   // Active tenant subscription ONLY when authoritative membership is verified active
   useEffect(() => {
     if (
@@ -278,8 +296,7 @@ export default function App() {
       !selectedTenantId ||
       mode !== 'tenant' ||
       !memberResolved ||
-      !activeMemberDoc ||
-      activeMemberDoc.status !== 'active'
+      !isActiveMember
     ) {
       setActiveTenant(null);
       setTenantResolved(false);
@@ -305,7 +322,7 @@ export default function App() {
     return () => {
       unsubTenant();
     };
-  }, [authReady, user, selectedTenantId, mode, memberResolved, activeMemberDoc]);
+  }, [authReady, user, selectedTenantId, mode, memberResolved, isActiveMember]);
 
   const activeMembership = useMemo(
     () => (activeMemberDoc && activeMemberDoc.status === 'active' ? activeMemberDoc : null),
@@ -349,7 +366,11 @@ export default function App() {
   return (
     <ErrorBoundary>
       {!user ? (
-        <PortalAuthView requestedHost={requestedHost} />
+        <PortalAuthView
+          requestedHost={requestedHost}
+          initialError={pendingCodeError}
+          onClearInitialError={() => setPendingCodeError(null)}
+        />
       ) : mode === 'super_admin' && isPlatformAdmin ? (
         <SuperAdminConsole
           user={user}

@@ -110,7 +110,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       else if (s.paymentMethod !== 'card') mobileNet += s.totalXof;
 
       for (const item of s.items || []) {
-        estimatedCogs += (costByProductId.get(item.productId) || 0) * item.quantity;
+        const baseQty =
+          item.baseQuantityDeducted ?? item.quantity * (item.conversionFactor || 1);
+        estimatedCogs += (costByProductId.get(item.productId) || 0) * baseQty;
       }
     }
 

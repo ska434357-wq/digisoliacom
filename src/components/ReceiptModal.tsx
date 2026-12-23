@@ -99,13 +99,19 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   };
 
   const invoiceNumber = `FAC-${sale.clientTxId.slice(-8).toUpperCase()}`;
-  const dateDisplay = new Date(sale.localCreatedAt).toLocaleString('fr-FR', {
-    dateStyle: 'short',
-    timeStyle: 'short',
-  });
-  const dateLong = new Date(sale.localCreatedAt).toLocaleDateString('fr-FR', {
-    dateStyle: 'long',
-  });
+  const parsedDate = sale.localCreatedAt ? new Date(sale.localCreatedAt) : null;
+  const hasValidDate = Boolean(parsedDate && !Number.isNaN(parsedDate.getTime()));
+  const dateDisplay = hasValidDate
+    ? parsedDate!.toLocaleString('fr-FR', {
+        dateStyle: 'short',
+        timeStyle: 'short',
+      })
+    : 'Date inconnue';
+  const dateLong = hasValidDate
+    ? parsedDate!.toLocaleDateString('fr-FR', {
+        dateStyle: 'long',
+      })
+    : 'Date inconnue';
 
   const handleBluetoothPrint = async () => {
     setBtMessage(null);

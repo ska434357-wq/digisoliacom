@@ -105,10 +105,14 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   onScanCodeRef.current = onScanCode;
   const onCaptureCodeRef = useRef(onCaptureCode);
   onCaptureCodeRef.current = onCaptureCode;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [retryKey, setRetryKey] = useState(0);
   const [continuousMode, setContinuousMode] = useState(!isCaptureMode);
+  const continuousModeRef = useRef(continuousMode);
+  continuousModeRef.current = continuousMode;
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => isPosSoundEnabled());
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -187,12 +191,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         // ignore vibration unsupported
       }
 
-      if (outcome.ok && !continuousMode) {
+      if (outcome.ok && !continuousModeRef.current) {
         stopStream();
-        onClose();
+        onCloseRef.current();
       }
     },
-    [continuousMode, isCaptureMode, onClose, stopStream]
+    [isCaptureMode, stopStream]
   );
 
   useEffect(() => {

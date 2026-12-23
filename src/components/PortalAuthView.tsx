@@ -15,12 +15,14 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { signInWithGoogle } from '../lib/firebase';
+import { signInWithAccessCodeSession, signInWithGoogle } from '../lib/firebase';
 import { normalizeAccessCode } from '../types/digisolia';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface PortalAuthViewProps {
   requestedHost: string;
+  initialError?: string | null;
+  onClearInitialError?: () => void;
 }
 
 type SubdomainKey = 'admin' | 'commerce' | 'portal';
@@ -77,10 +79,16 @@ const SUBDOMAIN_PROFILES: Record<
   },
 };
 
-export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost }) => {
-  const [loading, setLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+export const PortalAuthView: React.FC<PortalAuthViewProps> = ({
+  requestedHost,
+  initialError,
+  onClearInitialError,
+}) => {
+  const [loadingGoogle, setLoadingGoogle] = useState(false);
+  const [loadingCode, setLoadingCode] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(initialError || null);
   const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
+  const [anonymousAuthNeeded, setAnonymousAuthNeeded] = useState(false);
   const [copiedHost, setCopiedHost] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
   const [activeSubdomain, setActiveSubdomain] = useState<SubdomainKey>('commerce');
@@ -88,6 +96,7 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
   const [accessCode, setAccessCode] = useState('');
 
   const selectedProfile = SUBDOMAIN_PROFILES[activeSubdomain];
+  const anyLoading = loadingGoogle || loadingCode;
 
   const handleSignIn = async (clearPendingCode = true) => {
     if (clearPendingCode) {
@@ -97,9 +106,11 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
         // ignore storage errors
       }
     }
-    setLoading(true);
+    setLoadingGoogle(true);
     setAuthError(null);
     setUnauthorizedHost(null);
+    setAnonymousAuthNeeded(false);
+    onClearInitialError?.();
     try {
       await signInWithGoogle();
     } catch (error: unknown) {
@@ -133,7 +144,7 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
         );
       }
     } finally {
-      setLoading(false);
+      setLoadingGoogle(false);
     }
   };
 
@@ -146,12 +157,44 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
       );
       return;
     }
+    setLoadingCode(true);
+    setAuthError(null);
+    setUnauthorizedHost(null);
+    setAnonymousAuthNeeded(false);
+    onClearInitialError?.();
     try {
-      sessionStorage.setItem('digisolia_pending_access_code', clean);
-    } catch {
-      // ignore storage errors
+      try {
+        sessionStorage.setItem('digisolia_pending_access_code', clean);
+      } catch {
+        // ignore storage errors
+      }
+      await signInWithAccessCodeSession();
+    } catch (error: unknown) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : '';
+      const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+      if (
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/admin-restricted-operation' ||
+        rawMessage.includes('operation-not-allowed') ||
+        rawMessage.includes('admin-restricted-operation')
+      ) {
+        setAnonymousAuthNeeded(true);
+        setAuthError(
+          'Pour accéder directement par code sans compte Google, activez le fournisseur « Anonyme » dans Firebase Console → Authentication → Sign-in method (projet profound-contact-pgt36).'
+        );
+      } else {
+        setAuthError(
+          error instanceof Error
+            ? error.message
+            : "Impossible d'ouvrir la session avec ce code d'accès."
+        );
+      }
+    } finally {
+      setLoadingCode(false);
     }
-    await handleSignIn(false);
   };
 
   return (
@@ -197,10 +240,10 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
             <button
               type="button"
               onClick={() => handleSignIn(true)}
-              disabled={loading}
+              disabled={anyLoading}
               className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
             >
-              {loading ? 'Connexion...' : 'Connexion Espace'}
+              {loadingGoogle ? 'Connexion...' : 'Connexion Espace'}
             </button>
             <button
               type="button"
@@ -311,9 +354,29 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
               </div>
 
               <div className="mt-8 pt-6 border-t border-slate-200">
-                {authError && (
+                {(authError || initialError) && (
                   <div className="mb-4 p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-2.5">
-                    <p>{authError}</p>
+                    <p>{authError || initialError}</p>
+                    {anonymousAuthNeeded && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <a
+                          href="https://console.firebase.google.com/project/profound-contact-pgt36/authentication/providers"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Activer « Anonyme » dans Firebase
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleSignIn(false)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-rose-900 bg-white border border-rose-300 rounded-md hover:bg-rose-100 cursor-pointer"
+                        >
+                          Valider ce code avec Google
+                        </button>
+                      </div>
+                    )}
                     {unauthorizedHost && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         <button
@@ -355,11 +418,11 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
                   <button
                     type="button"
                     onClick={() => handleSignIn(true)}
-                    disabled={loading}
+                    disabled={anyLoading}
                     className="inline-flex items-center gap-2.5 px-5 py-3 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors disabled:opacity-60 cursor-pointer"
                   >
                     <span>
-                      {loading ? 'Ouverture de session...' : 'Se connecter avec Google'}
+                      {loadingGoogle ? 'Ouverture de session...' : 'Se connecter avec Google'}
                     </span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
@@ -385,15 +448,14 @@ export const PortalAuthView: React.FC<PortalAuthViewProps> = ({ requestedHost })
                     />
                     <button
                       type="submit"
-                      disabled={loading || !accessCode.trim()}
+                      disabled={anyLoading || !accessCode.trim()}
                       className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                     >
-                      Accéder par code
+                      {loadingCode ? 'Ouverture du commerce...' : 'Accéder par code'}
                     </button>
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    Après saisie du code, validez votre compte Google pour ouvrir directement votre
-                    commerce.
+                    Accès direct à l’espace du commerce associé à ce code, sans compte Google requis.
                   </p>
                 </form>
 

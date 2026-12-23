@@ -138,14 +138,48 @@ export async function getCachedTenantCustomers(tenantId: string): Promise<Custom
  */
 export async function syncOfflineSalesToFirestore(
   tenantId: string,
-  currentProducts: Product[]
-): Promise<{ syncedCount: number; skippedDuplicates: number; failedCount: number }> {
+  currentProducts: Product[],
+  currentUserUid?: string
+): Promise<{
+  syncedCount: number;
+  skippedDuplicates: number;
+  skippedOtherUser: number;
+  failedCount: number;
+}> {
   const pending = await listPendingOfflineSales(tenantId);
+  // Process oldest queued sales first so stock history stays chronological
+  pending.sort((a, b) => a.localCreatedAt.localeCompare(b.localCreatedAt));
+
   let syncedCount = 0;
   let skippedDuplicates = 0;
+  let skippedOtherUser = 0;
   let failedCount = 0;
 
+  // Running stock snapshot shared across all queued sales in this sync pass
+  const runningProducts = new Map<
+    string,
+    {
+      stockQuantity: number;
+      warehouseStocks: Record<string, number>;
+      allowDecimal: boolean;
+      unit: string;
+    }
+  >();
+  for (const p of currentProducts) {
+    runningProducts.set(p.productId, {
+      stockQuantity: Math.max(0, p.stockQuantity),
+      warehouseStocks: { ...(p.warehouseStocks || {}) },
+      allowDecimal: Boolean(p.allowDecimal),
+      unit: p.unit,
+    });
+  }
+
   for (const item of pending) {
+    if (currentUserUid && item.cashierUid && item.cashierUid !== currentUserUid) {
+      skippedOtherUser += 1;
+      continue;
+    }
+
     const salePath = `tenants/${tenantId}/sales`;
     const saleRef = doc(db, salePath, item.clientTxId);
     try {
@@ -156,6 +190,15 @@ export async function syncOfflineSalesToFirestore(
         skippedDuplicates += 1;
         continue;
       }
+
+      const [regSnap, custSnap] = await Promise.all([
+        item.registerId
+          ? getDoc(doc(db, `tenants/${tenantId}/registers`, item.registerId)).catch(() => null)
+          : Promise.resolve(null),
+        item.customerId
+          ? getDoc(doc(db, `tenants/${tenantId}/customers`, item.customerId)).catch(() => null)
+          : Promise.resolve(null),
+      ]);
 
       const batch = writeBatch(db);
       const salePayload: Omit<Sale, 'createdAt'> & { createdAt: ReturnType<typeof serverTimestamp> } = {
@@ -182,59 +225,89 @@ export async function syncOfflineSalesToFirestore(
       };
       batch.set(saleRef, salePayload);
 
-      // Décrémente les stocks (en unité de base et par dépôt) et consigne les mouvements de stock
-      for (const line of item.items) {
-        const prod = currentProducts.find((p) => p.productId === line.productId);
-        if (prod) {
-          const allowDec = Boolean(prod.allowDecimal);
-          const deductBase = roundQty(
-            Math.max(0, line.baseQuantityDeducted ?? line.quantity),
-            allowDec
-          );
-          const prevStock = Math.max(0, prod.stockQuantity);
-          const nextStock = roundQty(Math.max(0, prevStock - deductBase), allowDec);
-          const prodRef = doc(db, `tenants/${tenantId}/products`, line.productId);
-          const prodUpdate: Record<string, unknown> = {
-            stockQuantity: nextStock,
-            updatedAt: serverTimestamp(),
-          };
-          if (line.warehouseId) {
-            const prevWh = getWarehouseProductStock(prod, line.warehouseId);
-            const nextWh = roundQty(Math.max(0, prevWh - deductBase), allowDec);
-            prodUpdate.warehouseStocks = {
-              ...(prod.warehouseStocks || {}),
-              [line.warehouseId]: nextWh,
-            };
-          }
-          batch.update(prodRef, prodUpdate);
+      // Accumulate stock mutations per product for this sale
+      const workingBackup = new Map<
+        string,
+        { stockQuantity: number; warehouseStocks: Record<string, number> }
+      >();
+      const touchedProducts = new Map<string, boolean>();
 
-          const movId = `mov_${item.clientTxId}_${line.productId}_${line.unitName || 'u'}`
-            .replace(/[^a-zA-Z0-9_-]/g, '_')
-            .slice(0, 64);
-          const movRef = doc(db, `tenants/${tenantId}/stock_movements`, movId);
-          batch.set(movRef, {
-            movementId: movId,
-            tenantId,
-            productId: line.productId,
-            productName: line.name.slice(0, 120),
-            type: 'sale',
-            quantityDelta: -deductBase,
-            previousStock: prevStock,
-            newStock: nextStock,
-            reason: `Vente hors-ligne ${line.quantity} ${line.unitName || prod.unit} (${item.clientTxId})`.slice(0, 200),
-            warehouseId: (line.warehouseId || '').slice(0, 64),
-            unitName: (line.unitName || prod.unit).slice(0, 32),
-            conversionFactor: line.conversionFactor || 1,
-            inputQuantity: line.quantity,
-            referenceDocument: item.clientTxId.slice(0, 80),
-            actorUid: item.cashierUid,
-            actorName: item.cashierName.slice(0, 120),
-            createdAt: serverTimestamp(),
+      for (let lineIdx = 0; lineIdx < item.items.length; lineIdx += 1) {
+        const line = item.items[lineIdx];
+        const prodState = runningProducts.get(line.productId);
+        if (!prodState) continue;
+
+        if (!workingBackup.has(line.productId)) {
+          workingBackup.set(line.productId, {
+            stockQuantity: prodState.stockQuantity,
+            warehouseStocks: { ...prodState.warehouseStocks },
           });
         }
+
+        const allowDec = prodState.allowDecimal;
+        const deductBase = roundQty(
+          Math.max(0, line.baseQuantityDeducted ?? line.quantity),
+          allowDec
+        );
+        const prevStock = prodState.stockQuantity;
+        const nextStock = roundQty(Math.max(0, prevStock - deductBase), allowDec);
+        prodState.stockQuantity = nextStock;
+
+        let touchedWh = touchedProducts.get(line.productId) || false;
+        if (line.warehouseId) {
+          const prevWh = getWarehouseProductStock(
+            {
+              stockQuantity: prevStock,
+              warehouseStocks: prodState.warehouseStocks,
+            } as Product,
+            line.warehouseId
+          );
+          const nextWh = roundQty(Math.max(0, prevWh - deductBase), allowDec);
+          prodState.warehouseStocks[line.warehouseId] = nextWh;
+          touchedWh = true;
+        }
+        touchedProducts.set(line.productId, touchedWh);
+
+        const safeSuffix = `_${lineIdx}`;
+        const movId = `${`mov_${item.clientTxId}_${line.productId}`
+          .replace(/[^a-zA-Z0-9_-]/g, '_')
+          .slice(0, 64 - safeSuffix.length)}${safeSuffix}`;
+        const movRef = doc(db, `tenants/${tenantId}/stock_movements`, movId);
+        batch.set(movRef, {
+          movementId: movId,
+          tenantId,
+          productId: line.productId,
+          productName: line.name.slice(0, 120),
+          type: 'sale',
+          quantityDelta: -deductBase,
+          previousStock: prevStock,
+          newStock: nextStock,
+          reason: `Vente hors-ligne ${line.quantity} ${line.unitName || prodState.unit} (${item.clientTxId})`.slice(0, 200),
+          warehouseId: (line.warehouseId || '').slice(0, 64),
+          unitName: (line.unitName || prodState.unit).slice(0, 32),
+          conversionFactor: line.conversionFactor || 1,
+          inputQuantity: line.quantity,
+          referenceDocument: item.clientTxId.slice(0, 80),
+          actorUid: item.cashierUid,
+          actorName: item.cashierName.slice(0, 120),
+          createdAt: serverTimestamp(),
+        });
       }
 
-      if (item.registerId) {
+      for (const [productId, touchedWh] of touchedProducts.entries()) {
+        const prodState = runningProducts.get(productId);
+        if (!prodState) continue;
+        const prodUpdate: Record<string, unknown> = {
+          stockQuantity: prodState.stockQuantity,
+          updatedAt: serverTimestamp(),
+        };
+        if (touchedWh) {
+          prodUpdate.warehouseStocks = { ...prodState.warehouseStocks };
+        }
+        batch.update(doc(db, `tenants/${tenantId}/products`, productId), prodUpdate);
+      }
+
+      if (item.registerId && regSnap?.exists()) {
         const regRef = doc(db, `tenants/${tenantId}/registers`, item.registerId);
         batch.update(regRef, {
           currentBalanceXof: increment(item.totalXof),
@@ -243,7 +316,7 @@ export async function syncOfflineSalesToFirestore(
         });
       }
 
-      if (item.customerId) {
+      if (item.customerId && custSnap?.exists()) {
         const custRef = doc(db, `tenants/${tenantId}/customers`, item.customerId);
         batch.update(custRef, {
           totalSpentXof: increment(item.totalXof),
@@ -251,7 +324,20 @@ export async function syncOfflineSalesToFirestore(
         });
       }
 
-      await batch.commit();
+      try {
+        await batch.commit();
+      } catch (commitErr) {
+        // Restore running state so subsequent sales don't compound a failed commit
+        for (const [productId, snap] of workingBackup.entries()) {
+          const cur = runningProducts.get(productId);
+          if (cur) {
+            cur.stockQuantity = snap.stockQuantity;
+            cur.warehouseStocks = snap.warehouseStocks;
+          }
+        }
+        throw commitErr;
+      }
+
       await removeOfflineSale(item.clientTxId);
       syncedCount += 1;
     } catch (error) {
@@ -267,5 +353,5 @@ export async function syncOfflineSalesToFirestore(
     }
   }
 
-  return { syncedCount, skippedDuplicates, failedCount };
+  return { syncedCount, skippedDuplicates, skippedOtherUser, failedCount };
 }

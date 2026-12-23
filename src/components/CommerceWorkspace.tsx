@@ -247,6 +247,8 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
       quantity: number;
     }>
   >([]);
+  const cartRef = useRef(cart);
+  cartRef.current = cart;
   const [discountXof, setDiscountXof] = useState(0);
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
@@ -381,7 +383,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
       !tenant?.tenantId ||
       !user?.uid ||
       membership.status !== 'active' ||
-      !user.emailVerified
+      (!user.emailVerified && !user.isAnonymous)
     ) {
       return;
     }
@@ -423,7 +425,9 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
     }
     if (perms.team) {
       unsubs.push(subscribeTenantMembers(tenant.tenantId, setMembers));
-      unsubs.push(subscribeTenantInvites(tenant.tenantId, user.uid, setInvites));
+      if (!user.isAnonymous) {
+        unsubs.push(subscribeTenantInvites(tenant.tenantId, user.uid, setInvites));
+      }
       unsubs.push(subscribeTenantAccessCodesByCreator(tenant.tenantId, user.uid, setAccessCodes));
       unsubs.push(subscribeTenantAuditLogs(tenant.tenantId, setAuditLogs));
       unsubs.push(subscribeSupportTickets(false, user.uid, setMyTickets));
@@ -455,11 +459,26 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
 
     setSyncing(true);
     try {
-      const res = await syncOfflineSalesToFirestore(tenant.tenantId, products);
+      const res = await syncOfflineSalesToFirestore(tenant.tenantId, products, user.uid);
       const remaining = await listPendingOfflineSales(tenant.tenantId);
       setOfflineQueue(remaining);
+      const extras: string[] = [];
+      if (res.skippedOtherUser > 0) {
+        extras.push(`${res.skippedOtherUser} d’un autre caissier`);
+      }
+      if (res.failedCount > 0) {
+        extras.push(`${res.failedCount} échec(s)`);
+      }
       setSyncNotice(
-        `Synchronisation terminée : ${res.syncedCount} vente(s) envoyée(s), ${res.skippedDuplicates} doublon(s) ignoré(s).`
+        `Synchronisation terminée : ${res.syncedCount} vente(s) envoyée(s), ${res.skippedDuplicates} doublon(s) ignoré(s)${
+          extras.length > 0 ? `, ${extras.join(', ')}` : ''
+        }.`
+      );
+    } catch (err) {
+      setSyncNotice(
+        err instanceof Error
+          ? err.message
+          : 'Erreur lors de la synchronisation de la file hors-ligne.'
       );
     } finally {
       setSyncing(false);
@@ -467,11 +486,11 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
   };
 
   useEffect(() => {
-    if (isOnline && offlineQueue.length > 0 && tenant.syncEnabled) {
+    if (isOnline && offlineQueue.length > 0 && tenant.syncEnabled && products.length > 0) {
       runOfflineSync();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOnline]);
+  }, [isOnline, products.length]);
 
   // Derived metrics
   const allCombinedSales = useMemo(() => {
@@ -693,7 +712,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
     const chosenUnit = forcedUnit || saleUnits[0];
     const lineKey = `${product.productId}::${chosenUnit.unitId}`;
 
-    const usedInCart = getCartBaseUsedForProduct(cart, product.productId);
+    const usedInCart = getCartBaseUsedForProduct(cartRef.current, product.productId);
     const remainingBase = Math.max(0, available - usedInCart);
     if (remainingBase <= 0) {
       const msg = `Stock maximum atteint pour ${product.name}.`;
@@ -718,21 +737,24 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
 
     const effective = resolveEffectiveSaleUnitPrice(product, chosenUnit, stepQty);
 
-    setCart((prev) => {
-      const idx = prev.findIndex((i) => i.key === lineKey);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = {
-          ...next[idx],
-          quantity: roundQty(
-            next[idx].quantity + stepQty,
-            Boolean(product.allowDecimal)
-          ),
-        };
-        return next;
-      }
-      return [...prev, { key: lineKey, product, unitOption: chosenUnit, quantity: stepQty }];
-    });
+    const prevRows = cartRef.current;
+    const existingIdx = prevRows.findIndex((i) => i.key === lineKey);
+    const nextRows =
+      existingIdx >= 0
+        ? prevRows.map((item, idx) =>
+            idx === existingIdx
+              ? {
+                  ...item,
+                  quantity: roundQty(
+                    item.quantity + stepQty,
+                    Boolean(product.allowDecimal)
+                  ),
+                }
+              : item
+          )
+        : [...prevRows, { key: lineKey, product, unitOption: chosenUnit, quantity: stepQty }];
+    cartRef.current = nextRows;
+    setCart(nextRows);
 
     return {
       ok: true,
@@ -1499,7 +1521,17 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                         {activeRegister && (
                           <button
                             type="button"
-                            onClick={() => toggleRegisterStatus(tenant.tenantId, activeRegister, user.uid)}
+                            onClick={async () => {
+                              try {
+                                await toggleRegisterStatus(tenant.tenantId, activeRegister, user.uid);
+                              } catch (err) {
+                                setSyncNotice(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Impossible de modifier le statut de la caisse.'
+                                );
+                              }
+                            }}
                             className="px-2.5 py-2 text-xs font-medium border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer whitespace-nowrap"
                           >
                             {activeRegister.status === 'open' ? 'Clôturer' : 'Ouvrir'}
@@ -2751,15 +2783,24 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                   <form
                     onSubmit={async (e) => {
                       e.preventDefault();
-                      await inviteTenantMember(
-                        tenant,
-                        user,
-                        inviteForm.email,
-                        inviteForm.name,
-                        inviteForm.role,
-                        inviteForm.assignedRegisterId
-                      );
-                      setInviteForm({ ...inviteForm, email: '', name: '' });
+                      try {
+                        await inviteTenantMember(
+                          tenant,
+                          user,
+                          inviteForm.email,
+                          inviteForm.name,
+                          inviteForm.role,
+                          inviteForm.assignedRegisterId
+                        );
+                        setInviteForm({ ...inviteForm, email: '', name: '' });
+                        setSyncNotice(`Invitation envoyée à ${inviteForm.email.trim()}.`);
+                      } catch (err) {
+                        setSyncNotice(
+                          err instanceof Error
+                            ? err.message
+                            : 'Impossible d’envoyer l’invitation.'
+                        );
+                      }
                     }}
                     className="space-y-3"
                   >
@@ -2817,7 +2858,18 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                             </span>
                             <button
                               type="button"
-                              onClick={() => revokeTenantInvite(i.inviteId)}
+                              onClick={async () => {
+                                try {
+                                  await revokeTenantInvite(i.inviteId);
+                                  setSyncNotice(`Invitation de ${i.email} révoquée.`);
+                                } catch (err) {
+                                  setSyncNotice(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Impossible de révoquer l’invitation.'
+                                  );
+                                }
+                              }}
                               className="text-rose-700 hover:underline cursor-pointer"
                             >
                               Révoquer
@@ -2854,15 +2906,23 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                           <div className="flex items-center gap-2">
                             <select
                               value={m.role}
-                              onChange={(e) =>
-                                updateMemberRoleOrStatus(
-                                  tenant.tenantId,
-                                  user,
-                                  m,
-                                  e.target.value as TenantRole,
-                                  m.status
-                                )
-                              }
+                              onChange={async (e) => {
+                                try {
+                                  await updateMemberRoleOrStatus(
+                                    tenant.tenantId,
+                                    user,
+                                    m,
+                                    e.target.value as TenantRole,
+                                    m.status
+                                  );
+                                } catch (err) {
+                                  setSyncNotice(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Impossible de modifier le rôle du membre.'
+                                  );
+                                }
+                              }}
                               className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white"
                             >
                               {(Object.keys(ROLE_LABELS) as TenantRole[]).map((r) => (
@@ -2873,15 +2933,23 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                             </select>
                             <button
                               type="button"
-                              onClick={() =>
-                                updateMemberRoleOrStatus(
-                                  tenant.tenantId,
-                                  user,
-                                  m,
-                                  m.role,
-                                  m.status === 'active' ? 'suspended' : 'active'
-                                )
-                              }
+                              onClick={async () => {
+                                try {
+                                  await updateMemberRoleOrStatus(
+                                    tenant.tenantId,
+                                    user,
+                                    m,
+                                    m.role,
+                                    m.status === 'active' ? 'suspended' : 'active'
+                                  );
+                                } catch (err) {
+                                  setSyncNotice(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Impossible de modifier le statut du membre.'
+                                  );
+                                }
+                              }}
                               className={`px-2.5 py-1 text-xs font-medium border rounded-md cursor-pointer ${
                                 m.status === 'active'
                                   ? 'border-rose-300 text-rose-700'
@@ -2924,6 +2992,13 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                         label: codeForm.label,
                         maxUses: codeForm.maxUses,
                       });
+                      setSyncNotice('Code d’accès créé.');
+                    } catch (err) {
+                      setSyncNotice(
+                        err instanceof Error
+                          ? err.message
+                          : 'Impossible de générer le code d’accès.'
+                      );
                     } finally {
                       setCodeBusy(false);
                     }
@@ -3034,7 +3109,18 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                             {isActive && (
                               <button
                                 type="button"
-                                onClick={() => revokeTenantAccessCode(ac.code)}
+                                onClick={async () => {
+                                  try {
+                                    await revokeTenantAccessCode(ac.code);
+                                    setSyncNotice(`Code ${ac.code} révoqué.`);
+                                  } catch (err) {
+                                    setSyncNotice(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Impossible de révoquer ce code.'
+                                    );
+                                  }
+                                }}
                                 className="px-2.5 py-1 text-xs font-medium text-rose-700 border border-rose-200 rounded-md hover:bg-rose-50 cursor-pointer"
                               >
                                 Révoquer
@@ -3060,15 +3146,24 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                     onSubmit={async (e) => {
                       e.preventDefault();
                       if (!regForm.name.trim()) return;
-                      await createRegister(
-                        tenant.tenantId,
-                        regForm.name,
-                        regForm.code,
-                        regForm.branchName,
-                        regForm.openingFloatXof,
-                        user.uid
-                      );
-                      setRegForm({ ...regForm, name: '' });
+                      try {
+                        await createRegister(
+                          tenant.tenantId,
+                          regForm.name,
+                          regForm.code,
+                          regForm.branchName,
+                          regForm.openingFloatXof,
+                          user.uid
+                        );
+                        setRegForm({ ...regForm, name: '' });
+                        setSyncNotice('Nouvelle caisse créée.');
+                      } catch (err) {
+                        setSyncNotice(
+                          err instanceof Error
+                            ? err.message
+                            : 'Impossible de créer la caisse.'
+                        );
+                      }
                     }}
                     className="grid grid-cols-1 sm:grid-cols-2 gap-3"
                   >
@@ -3114,20 +3209,29 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                   <form
                     onSubmit={async (e) => {
                       e.preventDefault();
-                      await createSupportTicket(
-                        user,
-                        tenant,
-                        ticketForm.subject,
-                        ticketForm.description,
-                        ticketForm.priority,
-                        ticketForm.supportAccessGranted
-                      );
-                      setTicketForm({
-                        subject: '',
-                        description: '',
-                        priority: 'medium',
-                        supportAccessGranted: false,
-                      });
+                      try {
+                        await createSupportTicket(
+                          user,
+                          tenant,
+                          ticketForm.subject,
+                          ticketForm.description,
+                          ticketForm.priority,
+                          ticketForm.supportAccessGranted
+                        );
+                        setTicketForm({
+                          subject: '',
+                          description: '',
+                          priority: 'medium',
+                          supportAccessGranted: false,
+                        });
+                        setSyncNotice('Demande envoyée au support DIGISOLIA.');
+                      } catch (err) {
+                        setSyncNotice(
+                          err instanceof Error
+                            ? err.message
+                            : 'Impossible d’envoyer le ticket de support.'
+                        );
+                      }
                     }}
                     className="space-y-3"
                   >
@@ -3777,23 +3881,32 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
               onSubmit={async (e) => {
                 e.preventDefault();
                 const targetWh = activeWarehouses.find((w) => w.warehouseId === stockWhId);
-                await adjustProductStock(
-                  tenant.tenantId,
-                  user,
-                  stockTarget,
-                  stockType,
-                  Number(stockQty),
-                  stockReason,
-                  targetWh
-                    ? {
-                        warehouseId: targetWh.warehouseId,
-                        warehouseName: targetWh.name,
-                        unitName: stockTarget.unit,
-                        conversionFactor: 1,
-                      }
-                    : undefined
-                );
-                setStockTarget(null);
+                try {
+                  await adjustProductStock(
+                    tenant.tenantId,
+                    user,
+                    stockTarget,
+                    stockType,
+                    Number(stockQty),
+                    stockReason,
+                    targetWh
+                      ? {
+                          warehouseId: targetWh.warehouseId,
+                          warehouseName: targetWh.name,
+                          unitName: stockTarget.unit,
+                          conversionFactor: 1,
+                        }
+                      : undefined
+                  );
+                  setStockTarget(null);
+                  setSyncNotice(`Stock de « ${stockTarget.name} » mis à jour.`);
+                } catch (err) {
+                  setSyncNotice(
+                    err instanceof Error
+                      ? err.message
+                      : 'Erreur lors de l’ajustement du stock.'
+                  );
+                }
               }}
               className="mt-4 space-y-3"
             >
@@ -3888,20 +4001,31 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                 const id = custForm.isEdit
                   ? custForm.customerId
                   : sanitizeId('cust', custForm.name);
-                await saveCustomer(
-                  tenant.tenantId,
-                  {
-                    customerId: id,
-                    name: custForm.name,
-                    phone: custForm.phone,
-                    email: custForm.email,
-                    city: custForm.city,
-                    creditBalanceXof: custForm.creditBalanceXof,
-                    totalSpentXof: custForm.totalSpentXof,
-                  },
-                  custForm.isEdit
-                );
-                setShowCustModal(false);
+                try {
+                  await saveCustomer(
+                    tenant.tenantId,
+                    {
+                      customerId: id,
+                      name: custForm.name,
+                      phone: custForm.phone,
+                      email: custForm.email,
+                      city: custForm.city,
+                      creditBalanceXof: custForm.creditBalanceXof,
+                      totalSpentXof: custForm.totalSpentXof,
+                    },
+                    custForm.isEdit
+                  );
+                  setShowCustModal(false);
+                  setSyncNotice(
+                    custForm.isEdit ? 'Fiche client mise à jour.' : 'Client enregistré.'
+                  );
+                } catch (err) {
+                  setSyncNotice(
+                    err instanceof Error
+                      ? err.message
+                      : 'Impossible d’enregistrer le client.'
+                  );
+                }
               }}
               className="mt-4 space-y-3"
             >
@@ -3970,19 +4094,30 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                 const id = supForm.isEdit
                   ? supForm.supplierId
                   : sanitizeId('sup', supForm.name);
-                await saveSupplier(
-                  tenant.tenantId,
-                  {
-                    supplierId: id,
-                    name: supForm.name,
-                    phone: supForm.phone,
-                    email: supForm.email,
-                    category: supForm.category,
-                    city: supForm.city,
-                  },
-                  supForm.isEdit
-                );
-                setShowSupModal(false);
+                try {
+                  await saveSupplier(
+                    tenant.tenantId,
+                    {
+                      supplierId: id,
+                      name: supForm.name,
+                      phone: supForm.phone,
+                      email: supForm.email,
+                      category: supForm.category,
+                      city: supForm.city,
+                    },
+                    supForm.isEdit
+                  );
+                  setShowSupModal(false);
+                  setSyncNotice(
+                    supForm.isEdit ? 'Fournisseur mis à jour.' : 'Fournisseur enregistré.'
+                  );
+                } catch (err) {
+                  setSyncNotice(
+                    err instanceof Error
+                      ? err.message
+                      : 'Impossible d’enregistrer le fournisseur.'
+                  );
+                }
               }}
               className="mt-4 space-y-3"
             >

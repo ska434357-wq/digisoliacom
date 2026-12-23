@@ -140,19 +140,46 @@ export const ProductProModal: React.FC<ProductProModalProps> = ({
       }
     }
 
+    const safePurchase = Number(purchasePriceXof);
+    const safeSelling = Number(sellingPriceXof);
+    const safeStock = Number(stockQuantity);
+    const safeMinStock = Number(minStockAlert);
+    if (
+      !Number.isFinite(safePurchase) ||
+      safePurchase < 0 ||
+      !Number.isFinite(safeSelling) ||
+      safeSelling < 0 ||
+      !Number.isFinite(safeStock) ||
+      safeStock < 0 ||
+      !Number.isFinite(safeMinStock) ||
+      safeMinStock < 0
+    ) {
+      setErrorMsg('Les prix et quantités doivent être des nombres valides positifs ou nuls.');
+      return;
+    }
+
     setSaving(true);
     try {
       const productId = isEdit
         ? initialProduct!.productId
         : sanitizeId('prod', sku || name);
 
-      // Si des dépôts existent et que c'est une création avec stock > 0, affecter au dépôt par défaut si non réparti
+      // Si des dépôts existent : affecter au dépôt par défaut en création,
+      // ou reporter l'écart de stock global sur le dépôt par défaut en édition.
       let finalWhStocks = { ...warehouseStocks };
-      if (!isEdit && warehouses.length > 0 && Object.keys(finalWhStocks).length === 0 && stockQuantity > 0) {
-        const defaultWh = warehouses.find((w) => w.isDefault) || warehouses[0];
-        if (defaultWh) {
-          finalWhStocks = { [defaultWh.warehouseId]: Number(stockQuantity) };
-        }
+      const defaultWh = warehouses.find((w) => w.isDefault) || warehouses[0];
+      if (!isEdit && defaultWh && Object.keys(finalWhStocks).length === 0 && safeStock > 0) {
+        finalWhStocks = { [defaultWh.warehouseId]: safeStock };
+      } else if (
+        isEdit &&
+        initialProduct &&
+        defaultWh &&
+        Object.keys(finalWhStocks).length > 0 &&
+        safeStock !== initialProduct.stockQuantity
+      ) {
+        const delta = safeStock - initialProduct.stockQuantity;
+        const currentDefaultStock = Number(finalWhStocks[defaultWh.warehouseId] || 0);
+        finalWhStocks[defaultWh.warehouseId] = Math.max(0, currentDefaultStock + delta);
       }
 
       await saveProduct(
@@ -166,10 +193,10 @@ export const ProductProModal: React.FC<ProductProModalProps> = ({
           category: category.trim(),
           unit: unit.trim(),
           allowDecimal,
-          purchasePriceXof: Number(purchasePriceXof),
-          sellingPriceXof: Number(sellingPriceXof),
-          stockQuantity: Number(stockQuantity),
-          minStockAlert: Number(minStockAlert),
+          purchasePriceXof: safePurchase,
+          sellingPriceXof: safeSelling,
+          stockQuantity: safeStock,
+          minStockAlert: safeMinStock,
           packUnits,
           priceTiers,
           warehouseStocks: finalWhStocks,

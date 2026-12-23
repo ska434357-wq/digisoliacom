@@ -37,7 +37,11 @@ interface WebBluetoothDevice {
   id: string;
   name?: string;
   gatt?: WebBluetoothGattServer;
-  addEventListener: (event: string, listener: () => void) => void;
+  addEventListener: (
+    event: string,
+    listener: () => void,
+    options?: AddEventListenerOptions
+  ) => void;
 }
 
 interface WebBluetoothNavigator {
@@ -157,8 +161,13 @@ function padPair(left: string, right: string, lineChars: number): string {
   if (l.length + r.length + 1 <= lineChars) {
     return `${l}${' '.repeat(lineChars - l.length - r.length)}${r}`;
   }
-  const maxLeft = Math.max(4, lineChars - r.length - 1);
-  return `${l.slice(0, maxLeft)} ${r}`;
+  const availableLeft = lineChars - r.length - 1;
+  if (availableLeft >= 4) {
+    return `${l.slice(0, availableLeft)} ${r}`;
+  }
+  // Fallback cleanly onto two lines when the right value is too wide for 58mm
+  const rPad = r.length < lineChars ? ' '.repeat(lineChars - r.length) : '';
+  return `${l.slice(0, lineChars)}\n${rPad}${r.slice(0, lineChars)}`;
 }
 
 function wrapTextLines(text: string, lineChars: number): string[] {
@@ -429,13 +438,17 @@ export async function connectBluetoothPrinter(): Promise<BluetoothPrinterStatus>
     connectedDevice = device;
     writableCharacteristic = foundChar;
 
-    device.addEventListener('gattserverdisconnected', () => {
-      writableCharacteristic = null;
-      updateStatus({
-        connected: false,
-        lastError: 'Imprimante Bluetooth déconnectée.',
-      });
-    });
+    device.addEventListener(
+      'gattserverdisconnected',
+      () => {
+        writableCharacteristic = null;
+        updateStatus({
+          connected: false,
+          lastError: 'Imprimante Bluetooth déconnectée.',
+        });
+      },
+      { once: true }
+    );
 
     const deviceName = device.name || 'Imprimante thermique BLE';
     try {

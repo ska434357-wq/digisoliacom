@@ -47,7 +47,8 @@ export const ReportsProView: React.FC<ReportsProViewProps> = ({
     for (const sale of allCombinedSales) {
       const saleDate = sale.localCreatedAt || '';
       for (const item of sale.items || []) {
-        const baseQty = item.baseQuantityDeducted ?? item.quantity;
+        const baseQty =
+          item.baseQuantityDeducted ?? item.quantity * (item.conversionFactor || 1);
         const unitCost = costByProductId.get(item.productId) || 0;
         totalEstimatedCost += unitCost * baseQty;
 

@@ -289,6 +289,12 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
           ? `Inventaire « ${saved.title} » clôturé (${saved.totalProductsCount} réf., ${saved.discrepancyCount} ajustement(s)).`
           : `Inventaire « ${saved.title} » archivé sans modification de stock.`
       );
+    } catch (err) {
+      onNotice(
+        err instanceof Error
+          ? err.message
+          : 'Erreur lors de la validation de l’inventaire.'
+      );
     } finally {
       setSubmitting(false);
     }

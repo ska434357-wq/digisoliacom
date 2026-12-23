@@ -27,6 +27,19 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAnonymousUser() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
+    function isCodeOrVerifiedUser() {
+      return isVerified() || isAnonymousUser();
+    }
+
+    function matchesOwnEmail(emailVal) {
+      return (isVerified() && emailVal == request.auth.token.email)
+        || (isAnonymousUser() && emailVal == (request.auth.uid + '@code.digisolia.local'));
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -66,7 +79,7 @@ service cloud.firestore {
     }
 
     function isTenantMember(tenantId) {
-      return isVerified()
+      return isCodeOrVerifiedUser()
         && (
           (exists(memberPath(tenantId, request.auth.uid))
             && get(memberPath(tenantId, request.auth.uid)).data.status == 'active')
@@ -75,7 +88,7 @@ service cloud.firestore {
     }
 
     function hasTenantRole(tenantId, roles) {
-      return isVerified()
+      return isCodeOrVerifiedUser()
         && (
           (exists(memberPath(tenantId, request.auth.uid))
             && get(memberPath(tenantId, request.auth.uid)).data.status == 'active'
@@ -626,11 +639,12 @@ service cloud.firestore {
     match /users/{uid} {
       allow get: if isSignedIn() && (request.auth.uid == uid || isPlatformAdmin());
       allow list: if isPlatformAdmin();
-      allow create: if isVerified() && isValidId(uid) && request.auth.uid == uid
+      allow create: if isCodeOrVerifiedUser() && isValidId(uid) && request.auth.uid == uid
         && isValidUserProfile(incoming(), uid)
+        && matchesOwnEmail(incoming().email)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(uid)
+      allow update: if isCodeOrVerifiedUser() && isValidId(uid)
         && (request.auth.uid == uid || isPlatformAdmin())
         && isValidUserProfile(incoming(), uid)
         && incoming().createdAt == existing().createdAt
@@ -642,14 +656,15 @@ service cloud.firestore {
       match /memberships/{tenantId} {
         allow get: if isValidId(uid) && isValidId(tenantId) && (request.auth.uid == uid || isPlatformAdmin());
         allow list: if isSignedIn() && (request.auth.uid == uid || isPlatformAdmin());
-        allow create: if isVerified() && isValidId(uid) && isValidId(tenantId)
+        allow create: if isCodeOrVerifiedUser() && isValidId(uid) && isValidId(tenantId)
           && request.auth.uid == uid
           && isValidMember(incoming(), tenantId, uid)
+          && matchesOwnEmail(incoming().email)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && existsAfter(memberPath(tenantId, uid))
           && getAfter(memberPath(tenantId, uid)).data.role == incoming().role;
-        allow update: if isVerified() && isValidId(uid) && isValidId(tenantId)
+        allow update: if isCodeOrVerifiedUser() && isValidId(uid) && isValidId(tenantId)
           && isValidMember(incoming(), tenantId, uid)
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -702,13 +717,13 @@ service cloud.firestore {
     }
 
     match /access_codes/{codeId} {
-      allow get: if isVerified() && isValidId(codeId);
+      allow get: if isCodeOrVerifiedUser() && isValidId(codeId);
       allow list: if isPlatformAdmin()
-        || (isVerified() && (
+        || (isCodeOrVerifiedUser() && (
           resource.data.createdByUid == request.auth.uid
           || resource.data.tenantOwnerUid == request.auth.uid
         ));
-      allow create: if isVerified() && isValidId(codeId)
+      allow create: if isCodeOrVerifiedUser() && isValidId(codeId)
         && isValidId(incoming().tenantId)
         && isValidAccessCode(incoming(), codeId)
         && incoming().status == 'active'
@@ -720,9 +735,9 @@ service cloud.firestore {
         && (
           isPlatformAdmin()
           || (isTenantAdmin(incoming().tenantId) && tenantActive(incoming().tenantId))
-          || (!tenantExists(incoming().tenantId) && getAfter(tenantPath(incoming().tenantId)).data.ownerUid == request.auth.uid)
+          || (!tenantExists(incoming().tenantId) && isVerified() && getAfter(tenantPath(incoming().tenantId)).data.ownerUid == request.auth.uid)
         );
-      allow update: if isVerified() && isValidId(codeId)
+      allow update: if isCodeOrVerifiedUser() && isValidId(codeId)
         && isValidAccessCode(incoming(), codeId)
         && incoming().createdAt == existing().createdAt
         && incoming().code == existing().code
@@ -761,7 +776,7 @@ service cloud.firestore {
     match /support_tickets/{ticketId} {
       allow get: if isValidId(ticketId) && (isPlatformAdmin() || (isSignedIn() && existing().requesterUid == request.auth.uid));
       allow list: if isPlatformAdmin() || (isSignedIn() && resource.data.requesterUid == request.auth.uid);
-      allow create: if isVerified() && isValidId(ticketId)
+      allow create: if isCodeOrVerifiedUser() && isValidId(ticketId)
         && isValidSupportTicket(incoming(), ticketId)
         && incoming().requesterUid == request.auth.uid
         && incoming().status == 'open'
@@ -769,7 +784,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && tenantExists(incoming().tenantId);
-      allow update: if isVerified() && isValidId(ticketId)
+      allow update: if isCodeOrVerifiedUser() && isValidId(ticketId)
         && isValidSupportTicket(incoming(), ticketId)
         && incoming().createdAt == existing().createdAt
         && incoming().tenantId == existing().tenantId
@@ -785,7 +800,7 @@ service cloud.firestore {
     match /payment_transactions/{txId} {
       allow get: if isValidId(txId) && (isPlatformAdmin() || (isSignedIn() && existing().createdByUid == request.auth.uid));
       allow list: if isPlatformAdmin() || (isSignedIn() && resource.data.createdByUid == request.auth.uid);
-      allow create: if isVerified() && isValidId(txId)
+      allow create: if isCodeOrVerifiedUser() && isValidId(txId)
         && isValidSubscriptionPayment(incoming(), txId)
         && incoming().createdAt == request.time
         && tenantExists(incoming().tenantId)
@@ -805,7 +820,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (isPlatformAdmin() || incoming().ownerUid == request.auth.uid)
         && existsAfter(memberPath(tenantId, incoming().ownerUid));
-      allow update: if isVerified() && isValidId(tenantId)
+      allow update: if isCodeOrVerifiedUser() && isValidId(tenantId)
         && isValidTenant(incoming(), tenantId)
         && incoming().createdAt == existing().createdAt
         && incoming().tenantId == existing().tenantId
@@ -826,7 +841,7 @@ service cloud.firestore {
         allow list: if isPlatformAdmin()
           || (isSignedIn() && (resource.data.uid == request.auth.uid || resource.data.tenantOwnerUid == request.auth.uid))
           || isTenantAdmin(tenantId);
-        allow create: if isVerified() && isValidId(tenantId) && isValidId(memberUid)
+        allow create: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(memberUid)
           && isValidMember(incoming(), tenantId, memberUid)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -834,7 +849,8 @@ service cloud.firestore {
             (isPlatformAdmin() && (tenantExists(tenantId) || existsAfter(tenantPath(tenantId))))
             || (isTenantAdmin(tenantId) && tenantActive(tenantId) && incoming().tenantOwnerUid == get(tenantPath(tenantId)).data.ownerUid)
             || (
-              memberUid == request.auth.uid
+              isVerified()
+              && memberUid == request.auth.uid
               && incoming().role == 'admin'
               && incoming().status == 'active'
               && incoming().tenantOwnerUid == request.auth.uid
@@ -844,7 +860,8 @@ service cloud.firestore {
               )
             )
             || (
-              memberUid == request.auth.uid
+              isVerified()
+              && memberUid == request.auth.uid
               && incoming().status == 'active'
               && incoming().email == request.auth.token.email
               && isValidId(incoming().inviteId)
@@ -859,7 +876,7 @@ service cloud.firestore {
             || (
               memberUid == request.auth.uid
               && incoming().status == 'active'
-              && incoming().email == request.auth.token.email
+              && matchesOwnEmail(incoming().email)
               && isValidId(incoming().inviteId)
               && tenantActive(tenantId)
               && exists(/databases/$(database)/documents/access_codes/$(incoming().inviteId))
@@ -870,7 +887,7 @@ service cloud.firestore {
               && getAfter(/databases/$(database)/documents/access_codes/$(incoming().inviteId)).data.usesCount == get(/databases/$(database)/documents/access_codes/$(incoming().inviteId)).data.usesCount + 1
             )
           );
-        allow update: if isVerified() && isValidId(tenantId) && isValidId(memberUid)
+        allow update: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(memberUid)
           && isValidMember(incoming(), tenantId, memberUid)
           && incoming().createdAt == existing().createdAt
           && incoming().tenantId == existing().tenantId
@@ -892,16 +909,16 @@ service cloud.firestore {
       match /registers/{registerId} {
         allow get: if isValidId(tenantId) && isValidId(registerId) && isTenantMember(tenantId);
         allow list: if isTenantMember(tenantId);
-        allow create: if isVerified() && isValidId(tenantId) && isValidId(registerId)
+        allow create: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(registerId)
           && isValidRegister(incoming(), tenantId, registerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && (
             (hasTenantRole(tenantId, ['admin', 'manager']) && tenantActive(tenantId))
             || (isPlatformAdmin() && (tenantExists(tenantId) || existsAfter(tenantPath(tenantId))))
-            || (!tenantExists(tenantId) && getAfter(tenantPath(tenantId)).data.ownerUid == request.auth.uid)
+            || (!tenantExists(tenantId) && isVerified() && getAfter(tenantPath(tenantId)).data.ownerUid == request.auth.uid)
           );
-        allow update: if isVerified() && isValidId(tenantId) && isValidId(registerId)
+        allow update: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(registerId)
           && isValidRegister(incoming(), tenantId, registerId)
           && incoming().createdAt == existing().createdAt
           && incoming().tenantId == existing().tenantId
@@ -918,13 +935,13 @@ service cloud.firestore {
       match /products/{productId} {
         allow get: if isValidId(tenantId) && isValidId(productId) && isTenantMember(tenantId);
         allow list: if isTenantMember(tenantId);
-        allow create: if isVerified() && isValidId(tenantId) && isValidId(productId)
+        allow create: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(productId)
           && isValidProduct(incoming(), tenantId, productId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && tenantActive(tenantId)
           && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager']);
-        allow update: if isVerified() && isValidId(tenantId) && isValidId(productId)
+        allow update: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(productId)
           && isValidProduct(incoming(), tenantId, productId)
           && incoming().createdAt == existing().createdAt
           && incoming().tenantId == existing().tenantId
@@ -935,7 +952,7 @@ service cloud.firestore {
             (hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager']) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sku', 'barcode', 'brand', 'category', 'unit', 'allowDecimal', 'purchasePriceXof', 'sellingPriceXof', 'stockQuantity', 'minStockAlert', 'packUnits', 'priceTiers', 'warehouseStocks', 'active', 'updatedAt']))
             || (hasTenantRole(tenantId, ['cashier']) && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'warehouseStocks', 'updatedAt']) && incoming().stockQuantity <= existing().stockQuantity)
           );
-        allow delete: if isVerified() && isValidId(tenantId) && isValidId(productId)
+        allow delete: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(productId)
           && tenantActive(tenantId)
           && hasTenantRole(tenantId, ['admin', 'manager']);
       }
@@ -943,13 +960,13 @@ service cloud.firestore {
       match /warehouses/{warehouseId} {
         allow get: if isValidId(tenantId) && isValidId(warehouseId) && isTenantMember(tenantId);
         allow list: if isTenantMember(tenantId);
-        allow create: if isVerified() && isValidId(tenantId) && isValidId(warehouseId)
+        allow create: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(warehouseId)
           && isValidWarehouse(incoming(), tenantId, warehouseId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && tenantActive(tenantId)
           && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager']);
-        allow update: if isVerified() && isValidId(tenantId) && isValidId(warehouseId)
+        allow update: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(warehouseId)
           && isValidWarehouse(incoming(), tenantId, warehouseId)
           && incoming().createdAt == existing().createdAt
           && incoming().tenantId == existing().tenantId
@@ -964,13 +981,13 @@ service cloud.firestore {
       match /customers/{customerId} {
         allow get: if isValidId(tenantId) && isValidId(customerId) && hasTenantRole(tenantId, ['admin', 'manager', 'cashier', 'accountant']);
         allow list: if hasTenantRole(tenantId, ['admin', 'manager', 'cashier', 'accountant']);
-        allow create: if isVerified() && isValidId(tenantId) && isValidId(customerId)
+        allow create: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(customerId)
           && isValidCustomer(incoming(), tenantId, customerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && tenantActive(tenantId)
           && hasTenantRole(tenantId, ['admin', 'manager', 'cashier']);
-        allow update: if isVerified() && isValidId(tenantId) && isValidId(customerId)
+        allow update: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(customerId)
           && isValidCustomer(incoming(), tenantId, customerId)
           && incoming().createdAt == existing().createdAt
           && incoming().tenantId == existing().tenantId
@@ -985,13 +1002,13 @@ service cloud.firestore {
       match /suppliers/{supplierId} {
         allow get: if isValidId(tenantId) && isValidId(supplierId) && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'accountant']);
         allow list: if hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'accountant']);
-        allow create: if isVerified() && isValidId(tenantId) && isValidId(supplierId)
+        allow create: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(supplierId)
           && isValidSupplier(incoming(), tenantId, supplierId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && tenantActive(tenantId)
           && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager']);
-        allow update: if isVerified() && isValidId(tenantId) && isValidId(supplierId)
+        allow update: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(supplierId)
           && isValidSupplier(incoming(), tenantId, supplierId)
           && incoming().createdAt == existing().createdAt
           && incoming().tenantId == existing().tenantId
@@ -1006,7 +1023,7 @@ service cloud.firestore {
       match /sales/{saleId} {
         allow get: if isValidId(tenantId) && isValidId(saleId) && hasTenantRole(tenantId, ['admin', 'manager', 'cashier', 'accountant']);
         allow list: if hasTenantRole(tenantId, ['admin', 'manager', 'cashier', 'accountant']);
-        allow create: if isVerified() && isValidId(tenantId) && isValidId(saleId)
+        allow create: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(saleId)
           && isValidSale(incoming(), tenantId, saleId)
           && incoming().createdAt == request.time
           && tenantActive(tenantId)
@@ -1017,7 +1034,7 @@ service cloud.firestore {
       match /stock_movements/{movementId} {
         allow get: if isValidId(tenantId) && isValidId(movementId) && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'accountant']);
         allow list: if hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'accountant']);
-        allow create: if isVerified() && isValidId(tenantId) && isValidId(movementId)
+        allow create: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(movementId)
           && isValidStockMovement(incoming(), tenantId, movementId)
           && incoming().createdAt == request.time
           && tenantActive(tenantId)
@@ -1028,7 +1045,7 @@ service cloud.firestore {
       match /stock_receptions/{receptionId} {
         allow get: if isValidId(tenantId) && isValidId(receptionId) && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'accountant']);
         allow list: if hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'accountant']);
-        allow create: if isVerified() && isValidId(tenantId) && isValidId(receptionId)
+        allow create: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(receptionId)
           && isValidStockReception(incoming(), tenantId, receptionId)
           && incoming().actorUid == request.auth.uid
           && incoming().status == 'validated'
@@ -1036,7 +1053,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && tenantActive(tenantId)
           && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager']);
-        allow update: if isVerified() && isValidId(tenantId) && isValidId(receptionId)
+        allow update: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(receptionId)
           && isValidStockReception(incoming(), tenantId, receptionId)
           && existing().status == 'validated'
           && incoming().status == 'cancelled'
@@ -1054,14 +1071,14 @@ service cloud.firestore {
       match /accounting_entries/{entryId} {
         allow get: if isValidId(tenantId) && isValidId(entryId) && hasTenantRole(tenantId, ['admin', 'manager', 'accountant']);
         allow list: if hasTenantRole(tenantId, ['admin', 'manager', 'accountant']);
-        allow create: if isVerified() && isValidId(tenantId) && isValidId(entryId)
+        allow create: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(entryId)
           && isValidAccountingEntry(incoming(), tenantId, entryId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && tenantActive(tenantId)
           && hasTenantRole(tenantId, ['admin', 'manager', 'accountant']);
         allow update: if false;
-        allow delete: if isVerified() && isValidId(tenantId) && isValidId(entryId)
+        allow delete: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(entryId)
           && tenantActive(tenantId)
           && hasTenantRole(tenantId, ['admin', 'manager', 'accountant']);
       }
@@ -1069,7 +1086,7 @@ service cloud.firestore {
       match /inventory_sessions/{sessionId} {
         allow get: if isValidId(tenantId) && isValidId(sessionId) && hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'accountant']);
         allow list: if hasTenantRole(tenantId, ['admin', 'manager', 'stock_manager', 'accountant']);
-        allow create: if isVerified() && isValidId(tenantId) && isValidId(sessionId)
+        allow create: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(sessionId)
           && isValidInventorySession(incoming(), tenantId, sessionId)
           && incoming().createdAt == request.time
           && tenantActive(tenantId)
@@ -1080,13 +1097,13 @@ service cloud.firestore {
       match /audit_logs/{logId} {
         allow get: if isValidId(tenantId) && isValidId(logId) && (isTenantAdmin(tenantId) || isPlatformAdmin());
         allow list: if isTenantAdmin(tenantId) || isPlatformAdmin();
-        allow create: if isVerified() && isValidId(tenantId) && isValidId(logId)
+        allow create: if isCodeOrVerifiedUser() && isValidId(tenantId) && isValidId(logId)
           && isValidAuditLog(incoming(), tenantId, logId)
           && incoming().createdAt == request.time
           && (
             isTenantMember(tenantId)
             || isPlatformAdmin()
-            || (!tenantExists(tenantId) && getAfter(tenantPath(tenantId)).data.ownerUid == request.auth.uid)
+            || (!tenantExists(tenantId) && isVerified() && getAfter(tenantPath(tenantId)).data.ownerUid == request.auth.uid)
             || (existsAfter(memberPath(tenantId, request.auth.uid)) && getAfter(memberPath(tenantId, request.auth.uid)).data.status == 'active')
           );
         allow update, delete: if false;

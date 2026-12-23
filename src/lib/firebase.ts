@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   getAuth,
+  signInAnonymously,
   signInWithPopup,
   signOut as firebaseSignOut,
 } from 'firebase/auth';
@@ -109,6 +110,10 @@ export async function testConnection(): Promise<boolean> {
 
 export async function signInWithGoogle() {
   return signInWithPopup(auth, googleProvider);
+}
+
+export async function signInWithAccessCodeSession() {
+  return signInAnonymously(auth);
 }
 
 export async function signOutUser() {

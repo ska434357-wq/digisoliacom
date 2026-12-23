@@ -53,7 +53,7 @@ export const OnboardingWorkspaceView: React.FC<OnboardingWorkspaceViewProps> = (
   onSelectTenant,
 }) => {
   const [showCreateForm, setShowCreateForm] = useState(
-    memberships.length === 0 && pendingInvites.length === 0
+    !user.isAnonymous && memberships.length === 0 && pendingInvites.length === 0
   );
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
@@ -155,7 +155,7 @@ export const OnboardingWorkspaceView: React.FC<OnboardingWorkspaceViewProps> = (
               <PWAInstallButton />
             </div>
             <span className="hidden md:inline text-xs text-slate-600 truncate max-w-[200px]">
-              {user.email}
+              {user.isAnonymous ? 'Session par code' : user.email}
             </span>
             <button
               type="button"
@@ -193,14 +193,16 @@ export const OnboardingWorkspaceView: React.FC<OnboardingWorkspaceViewProps> = (
                 Console Super Admin
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setShowCreateForm((v) => !v)}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              {showCreateForm ? 'Masquer le formulaire' : 'Nouveau commerce'}
-            </button>
+            {!user.isAnonymous && (
+              <button
+                type="button"
+                onClick={() => setShowCreateForm((v) => !v)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                {showCreateForm ? 'Masquer le formulaire' : 'Nouveau commerce'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -339,7 +341,7 @@ export const OnboardingWorkspaceView: React.FC<OnboardingWorkspaceViewProps> = (
         )}
 
         {/* Formulaire création commerce */}
-        {showCreateForm && (
+        {!user.isAnonymous && showCreateForm && (
           <section className="bg-white border border-slate-200 rounded-xl p-6 lg:p-8">
             <h2 className="text-lg font-display font-semibold text-slate-900">
               Créer un nouvel espace commerce

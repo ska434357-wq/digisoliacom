@@ -286,23 +286,33 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
     e.preventDefault();
     if (!canMutate || recLines.length === 0) return;
 
-    let targetWh = effectiveRecWarehouse;
-    if (!targetWh) {
-      targetWh = {
-        warehouseId: 'wh_main',
-        tenantId: tenant.tenantId,
-        name: 'Dépôt Principal',
-        code: 'DEP-01',
-        location: tenant.city || 'Magasin',
-        isDefault: true,
-        active: true,
-      };
-      await saveWarehouse(tenant.tenantId, targetWh, false);
+    const invalidLine = recLines.find(
+      (l) => !Number.isFinite(l.inputQuantity) || l.inputQuantity <= 0
+    );
+    if (invalidLine) {
+      onNotice(
+        `Quantité invalide pour « ${invalidLine.product.name} » (${invalidLine.purchaseUnitName}). Veuillez saisir une quantité supérieure à 0.`
+      );
+      return;
     }
 
     const sup = suppliers.find((s) => s.supplierId === recSupplierId);
     setRecBusy(true);
     try {
+      let targetWh = effectiveRecWarehouse;
+      if (!targetWh) {
+        targetWh = {
+          warehouseId: 'wh_main',
+          tenantId: tenant.tenantId,
+          name: 'Dépôt Principal',
+          code: 'DEP-01',
+          location: tenant.city || 'Magasin',
+          isDefault: true,
+          active: true,
+        };
+        await saveWarehouse(tenant.tenantId, targetWh, false);
+      }
+
       const saved = await commitStockReception(tenant.tenantId, user, role, {
         supplierId: sup?.supplierId || '',
         supplierName: sup?.name || 'Fournisseur comptoir',
@@ -353,8 +363,14 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
         },
         false
       );
-      setWhForm({ name: '', code: `DEP-0${warehouses.length + 2}`, location: '' });
+      setWhForm({
+        name: '',
+        code: `DEP-${String(warehouses.length + 2).padStart(2, '0')}`,
+        location: '',
+      });
       onNotice(`Dépôt « ${whForm.name.trim()} » créé.`);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Erreur lors de la création du dépôt.');
     } finally {
       setWhBusy(false);
     }
@@ -754,23 +770,41 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {recLines.map((line, idx) => {
-                        const unitOptions = getProductUnitOptions(line.product, 'purchase');
-                        const baseAdded = roundQty(
-                          line.inputQuantity * line.conversionFactor,
-                          Boolean(line.product.allowDecimal)
-                        );
-                        const baseUnitCost = Math.round(
-                          line.purchaseUnitCostXof / (line.conversionFactor || 1)
-                        );
-                        const nextCmp = computeWeightedAverageCost(
-                          line.product.stockQuantity,
-                          line.product.purchasePriceXof,
-                          baseAdded,
-                          baseUnitCost
-                        );
-                        return (
-                          <tr key={line.product.productId}>
+                      {(() => {
+                        const runningByProduct = new Map<
+                          string,
+                          { stock: number; cmp: number }
+                        >();
+                        return recLines.map((line, idx) => {
+                          const unitOptions = getProductUnitOptions(line.product, 'purchase');
+                          const baseAdded = roundQty(
+                            line.inputQuantity * line.conversionFactor,
+                            Boolean(line.product.allowDecimal)
+                          );
+                          const baseUnitCost = Math.round(
+                            line.purchaseUnitCostXof / (line.conversionFactor || 1)
+                          );
+                          const prevState = runningByProduct.get(line.product.productId) || {
+                            stock: line.product.stockQuantity,
+                            cmp: line.product.purchasePriceXof,
+                          };
+                          const nextCmp = computeWeightedAverageCost(
+                            prevState.stock,
+                            prevState.cmp,
+                            baseAdded,
+                            baseUnitCost
+                          );
+                          runningByProduct.set(line.product.productId, {
+                            stock: roundQty(
+                              prevState.stock + baseAdded,
+                              Boolean(line.product.allowDecimal)
+                            ),
+                            cmp: nextCmp,
+                          });
+                          return (
+                            <tr
+                              key={`${line.product.productId}_${line.purchaseUnitName}_${idx}`}
+                            >
                             <td className="py-2.5 px-3">
                               <div className="font-medium text-slate-900">{line.product.name}</div>
                               <div className="text-[11px] font-mono text-slate-500">
@@ -877,8 +911,9 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
                               </button>
                             </td>
                           </tr>
-                        );
-                      })}
+                          );
+                        });
+                      })()}
                     </tbody>
                   </table>
                 </div>
@@ -1229,6 +1264,12 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
                                   'Annulation opérateur'
                                 );
                                 onNotice(`Contre-passation enregistrée pour ${m.productName}.`);
+                              } catch (err) {
+                                onNotice(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Impossible d’annuler ce mouvement de stock.'
+                                );
                               } finally {
                                 setRevBusyId(null);
                               }

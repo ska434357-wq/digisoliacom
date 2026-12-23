@@ -109,7 +109,9 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
       salesRevenue += sale.totalXof;
       channelFlows[sale.paymentMethod].inflows += sale.totalXof;
       for (const item of sale.items || []) {
-        estimatedCogs += (costByProductId.get(item.productId) || 0) * item.quantity;
+        const baseQty =
+          item.baseQuantityDeducted ?? item.quantity * (item.conversionFactor || 1);
+        estimatedCogs += (costByProductId.get(item.productId) || 0) * baseQty;
       }
     }
 
@@ -547,7 +549,18 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
                   <button
                     type="button"
                     disabled={isSuspended}
-                    onClick={() => removeAccountingEntry(tenant.tenantId, user, role, row.manualEntry!)}
+                    onClick={async () => {
+                      try {
+                        await removeAccountingEntry(tenant.tenantId, user, role, row.manualEntry!);
+                        onNotice('Écriture comptable supprimée.');
+                      } catch (err) {
+                        onNotice(
+                          err instanceof Error
+                            ? err.message
+                            : 'Impossible de supprimer cette écriture.'
+                        );
+                      }
+                    }}
                     className="inline-flex items-center gap-1 text-xs text-rose-700 hover:underline cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
@@ -606,9 +619,18 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
                       <button
                         type="button"
                         disabled={isSuspended}
-                        onClick={() =>
-                          removeAccountingEntry(tenant.tenantId, user, role, row.manualEntry!)
-                        }
+                        onClick={async () => {
+                          try {
+                            await removeAccountingEntry(tenant.tenantId, user, role, row.manualEntry!);
+                            onNotice('Écriture comptable supprimée.');
+                          } catch (err) {
+                            onNotice(
+                              err instanceof Error
+                                ? err.message
+                                : 'Impossible de supprimer cette écriture.'
+                            );
+                          }
+                        }}
                         className="text-rose-700 hover:text-rose-900 cursor-pointer"
                         title="Supprimer cette écriture"
                       >
@@ -665,6 +687,12 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
                     )} enregistrée en comptabilité.`
                   );
                   setShowModal(false);
+                } catch (err) {
+                  onNotice(
+                    err instanceof Error
+                      ? err.message
+                      : 'Erreur lors de l’enregistrement de l’écriture comptable.'
+                  );
                 } finally {
                   setBusy(false);
                 }

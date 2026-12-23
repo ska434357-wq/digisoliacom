@@ -53,6 +53,14 @@ function splitCsvLine(line: string, delimiter: string): string[] {
   return out;
 }
 
+function parseCsvNum(raw: string | undefined, fallback = 0): number {
+  if (!raw) return fallback;
+  const cleaned = raw.replace(/[\s\u00A0\u202F]+/g, '').replace(',', '.');
+  if (!cleaned) return fallback;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
 export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   tenantId,
   tenantSlug,
@@ -91,10 +99,10 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
       if (!sku || !name) continue;
       const category = (cols[2] || 'Autre').trim().slice(0, 60);
       const unit = (cols[3] || 'Pièce').trim().slice(0, 24);
-      const purchasePriceXof = Math.max(0, Number(cols[4]) || 0);
-      const sellingPriceXof = Math.max(0, Number(cols[5]) || 0);
-      const stockQuantity = Math.max(0, Number(cols[6]) || 0);
-      const minStockAlert = Math.max(0, Number(cols[7]) || 5);
+      const purchasePriceXof = Math.max(0, parseCsvNum(cols[4], 0));
+      const sellingPriceXof = Math.max(0, parseCsvNum(cols[5], 0));
+      const stockQuantity = Math.max(0, parseCsvNum(cols[6], 0));
+      const minStockAlert = Math.max(0, parseCsvNum(cols[7], 5));
       const barcode = (cols[8] || '').trim().slice(0, 64);
       const brand = (cols[9] || '').trim().slice(0, 80);
       const decRaw = (cols[10] || '').toLowerCase();
@@ -152,6 +160,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
       setRawText(typeof reader.result === 'string' ? reader.result : '');
     };
     reader.readAsText(file, 'UTF-8');
+    e.target.value = '';
   };
 
   const handleImport = async () => {
