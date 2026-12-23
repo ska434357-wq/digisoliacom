@@ -579,7 +579,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                           : 'bg-white border-slate-200 text-slate-600'
                       }`}
                     >
-                      *144*3*Numéro#
+                      *144*2*1*Numéro#
                     </button>
                     <button
                       type="button"

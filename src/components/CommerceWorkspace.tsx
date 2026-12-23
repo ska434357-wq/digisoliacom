@@ -3603,7 +3603,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                         Logo, en-tête, pied & QR USSD du reçu (58/80mm & Bluetooth)
                       </h2>
                       <p className="text-xs text-slate-500">
-                        Personnalisez le logo, le texte et le QR code Orange Money (*144*3 / *144*10) de vos reçus et factures A4.
+                        Personnalisez le logo, le texte et le QR code Orange Money (*144*2*1 / *144*10) de vos reçus et factures A4.
                       </p>
                     </div>
                   </div>
@@ -3856,7 +3856,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                             >
                               <div className="font-semibold">Transfert numéro</div>
                               <div className="font-mono text-[11px] opacity-80">
-                                *144*3*numéro#
+                                *144*2*1*numéro#
                               </div>
                             </button>
                             <button

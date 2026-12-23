@@ -163,7 +163,7 @@ export function buildReceiptUssdCode(
   const digits = (profile.receiptQrPhoneOrCode || '').replace(/[^\d]/g, '');
   if (digits.length < 3) return null;
 
-  const serviceCode = profile.receiptQrUssdMode === 'merchant' ? '10' : '3';
+  const serviceCode = profile.receiptQrUssdMode === 'merchant' ? '10' : '2*1';
   const roundedAmount =
     typeof amountXof === 'number' && Number.isFinite(amountXof)
       ? Math.round(amountXof)
