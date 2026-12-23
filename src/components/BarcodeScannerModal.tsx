@@ -5,6 +5,7 @@ import {
   Camera,
   CheckCircle2,
   CreditCard,
+  Link2,
   Plus,
   RefreshCw,
   ScanBarcode,
@@ -49,6 +50,7 @@ interface BarcodeScannerModalProps {
   onScanCode?: (code: string) => BarcodeScanOutcome;
   onCaptureCode?: (code: string) => void;
   onCreateProductFromCode?: (code: string) => void;
+  onLinkCodeToProduct?: (code: string) => void;
   onProceedToCheckout?: () => void;
   onSearchFallback?: (code: string) => void;
   onSoundChange?: (enabled: boolean) => void;
@@ -92,6 +94,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   onScanCode,
   onCaptureCode,
   onCreateProductFromCode,
+  onLinkCodeToProduct,
   onProceedToCheckout,
   onSearchFallback,
   onSoundChange,
@@ -558,7 +561,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           {/* Scan feedback banner */}
           {lastOutcome && (
             <div
-              className={`p-3 rounded-xl border text-xs flex items-start justify-between gap-3 ${
+              className={`p-3 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
                 lastOutcome.ok
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
                   : 'bg-amber-50 border-amber-200 text-amber-950'
@@ -591,12 +594,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleDetectedRawCode(lastOutcome.code, true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold hover:bg-emerald-800 shrink-0 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold hover:bg-emerald-800 shrink-0 cursor-pointer self-end sm:self-auto"
                 >
                   <Plus className="w-3 h-3" />1
                 </button>
               ) : (
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0 justify-end">
                   {onCreateProductFromCode && (
                     <button
                       type="button"
@@ -608,6 +611,19 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                     >
                       <Plus className="w-3 h-3" />
                       Créer
+                    </button>
+                  )}
+                  {onLinkCodeToProduct && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopStream();
+                        onLinkCodeToProduct(lastOutcome.code);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white text-slate-900 border border-amber-300 text-[11px] font-semibold hover:bg-amber-100 cursor-pointer"
+                    >
+                      <Link2 className="w-3 h-3" />
+                      Lier
                     </button>
                   )}
                   {onSearchFallback && (

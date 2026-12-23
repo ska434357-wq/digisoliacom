@@ -20,6 +20,7 @@ import {
   Headphones,
   KeyRound,
   LayoutDashboard,
+  Link2,
   LogOut,
   Menu,
   Minus,
@@ -153,6 +154,7 @@ import { BarcodeScanOutcome, BarcodeScannerModal } from './BarcodeScannerModal';
 import { CsvImportModal } from './CsvImportModal';
 import { DashboardView } from './DashboardView';
 import { InventoryModule } from './InventoryModule';
+import { LinkBarcodeModal } from './LinkBarcodeModal';
 import { ProductProModal } from './ProductProModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { QuincaillerieStockModule } from './QuincaillerieStockModule';
@@ -268,6 +270,10 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [prefillBarcode, setPrefillBarcode] = useState('');
   const [showCatalogScanner, setShowCatalogScanner] = useState(false);
+  const [linkBarcodeState, setLinkBarcodeState] = useState<{
+    code: string;
+    context: 'pos' | 'catalog';
+  } | null>(null);
   const [showCsvImportModal, setShowCsvImportModal] = useState(false);
   const [seedBusy, setSeedBusy] = useState(false);
 
@@ -1602,6 +1608,46 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    {posSearch.trim() &&
+                      filteredPosProducts.length === 0 &&
+                      perms.products &&
+                      !isTenantSuspended && (
+                        <div className="w-full px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+                          <span className="truncate">
+                            Code / recherche «{' '}
+                            <strong className="font-mono">{posSearch.trim()}</strong> » introuvable.
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const code = posSearch.trim();
+                                setPosSearch('');
+                                setEditingProduct(null);
+                                setPrefillBarcode(code);
+                                setShowProductModal(true);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-700 text-white text-[11px] font-semibold hover:bg-teal-800 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              Créer
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const code = posSearch.trim();
+                                setPosSearch('');
+                                setLinkBarcodeState({ code, context: 'pos' });
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white text-slate-900 border border-amber-300 text-[11px] font-semibold hover:bg-amber-100 cursor-pointer"
+                            >
+                              <Link2 className="w-3 h-3" />
+                              Lier à un article
+                            </button>
+                          </div>
+                        </div>
+                      )}
                   </div>
 
                   {/* Category segmented filter */}
@@ -2302,6 +2348,7 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
               user={user}
               role={membership.role}
               isSuspended={isTenantSuspended}
+              canManageProducts={perms.products && !isTenantSuspended}
               products={products}
               warehouses={warehouses}
               suppliers={suppliers}
@@ -2314,6 +2361,15 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                 setStockReason('Approvisionnement fournisseur');
                 setStockWhId(effectivePosWarehouseId || '');
               }}
+              onCreateProductFromCode={
+                perms.products && !isTenantSuspended
+                  ? (code) => {
+                      setEditingProduct(null);
+                      setPrefillBarcode(code.trim());
+                      setShowProductModal(true);
+                    }
+                  : undefined
+              }
               onNotice={setSyncNotice}
             />
           )}
@@ -2325,9 +2381,19 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
               user={user}
               role={membership.role}
               isSuspended={isTenantSuspended}
+              canManageProducts={perms.products && !isTenantSuspended}
               products={products}
               warehouses={warehouses}
               sessions={inventorySessions}
+              onCreateProductFromCode={
+                perms.products && !isTenantSuspended
+                  ? (code) => {
+                      setEditingProduct(null);
+                      setPrefillBarcode(code.trim());
+                      setShowProductModal(true);
+                    }
+                  : undefined
+              }
               onNotice={setSyncNotice}
             />
           )}
@@ -4187,6 +4253,14 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
                 }
               : undefined
           }
+          onLinkCodeToProduct={
+            perms.products && !isTenantSuspended
+              ? (code) => {
+                  setShowCameraScanner(false);
+                  setLinkBarcodeState({ code: code.trim(), context: 'pos' });
+                }
+              : undefined
+          }
           onProceedToCheckout={() => {
             setShowCameraScanner(false);
             setPosMobilePane('cart');
@@ -4204,12 +4278,12 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
         />
       )}
 
-      {/* Modal Scanner Caméra pour ajouter / retrouver un produit au catalogue */}
+      {/* Modal Scanner Caméra pour ajouter / lier / retrouver un produit au catalogue */}
       {showCatalogScanner && (
         <BarcodeScannerModal
           mode="capture"
-          title="Scanner un nouveau produit"
-          subtitle="Scannez le code-barres avec votre téléphone pour préremplir la fiche article"
+          title="Scanner un code-barres produit"
+          subtitle="Scannez le code pour ouvrir la fiche, créer l’article ou le lier à un produit existant"
           onSoundChange={setPosSound}
           onCaptureCode={(rawCode) => {
             const cleaned = rawCode.trim();
@@ -4231,11 +4305,48 @@ export const CommerceWorkspace: React.FC<CommerceWorkspaceProps> = ({
               );
               return;
             }
-            setEditingProduct(null);
-            setPrefillBarcode(cleaned);
-            setShowProductModal(true);
+            setLinkBarcodeState({ code: cleaned, context: 'catalog' });
           }}
           onClose={() => setShowCatalogScanner(false)}
+        />
+      )}
+
+      {/* Modal liaison code-barres inconnu -> article existant ou création */}
+      {linkBarcodeState && (
+        <LinkBarcodeModal
+          tenantId={tenant.tenantId}
+          barcode={linkBarcodeState.code}
+          products={products}
+          onCreateNew={
+            perms.products && !isTenantSuspended
+              ? (code) => {
+                  setLinkBarcodeState(null);
+                  setEditingProduct(null);
+                  setPrefillBarcode(code.trim());
+                  setShowProductModal(true);
+                }
+              : undefined
+          }
+          onLinked={(updated, code, targetUnitId) => {
+            const ctx = linkBarcodeState.context;
+            setLinkBarcodeState(null);
+            if (ctx === 'pos' && updated.active) {
+              const saleOpt = targetUnitId
+                ? getProductUnitOptions(updated, 'sale').find(
+                    (o) => o.unitId === targetUnitId
+                  )
+                : undefined;
+              const added = addToCart(updated, saleOpt);
+              setSyncNotice(
+                added.ok
+                  ? `Code « ${code} » lié à « ${updated.name} » et ajouté au ticket.`
+                  : `Code « ${code} » lié à « ${updated.name} ». ${added.message}`
+              );
+              return;
+            }
+            setSyncNotice(`Code « ${code} » lié à « ${updated.name} ».`);
+          }}
+          onClose={() => setLinkBarcodeState(null)}
         />
       )}
 

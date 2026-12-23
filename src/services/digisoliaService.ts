@@ -1091,6 +1091,49 @@ export async function saveProduct(
   }
 }
 
+export async function linkBarcodeToProduct(
+  tenantId: string,
+  product: Product,
+  rawBarcode: string,
+  targetUnitId?: string
+): Promise<Product> {
+  const cleaned = rawBarcode.trim().slice(0, 64);
+  if (!cleaned) {
+    throw new Error('Le code-barres est vide.');
+  }
+  const path = `tenants/${tenantId}/products/${product.productId}`;
+  const isBase = !targetUnitId || targetUnitId === 'base';
+
+  try {
+    if (isBase) {
+      await updateDoc(doc(db, `tenants/${tenantId}/products`, product.productId), {
+        barcode: cleaned,
+        updatedAt: serverTimestamp(),
+      });
+      return { ...product, barcode: cleaned };
+    }
+
+    const currentPacks = Array.isArray(product.packUnits) ? product.packUnits : [];
+    const targetExists = currentPacks.some((u) => u.unitId === targetUnitId);
+    if (!targetExists) {
+      throw new Error('Conditionnement introuvable sur cet article.');
+    }
+
+    const nextPackUnits = sanitizePackUnits(
+      currentPacks.map((u) => (u.unitId === targetUnitId ? { ...u, barcode: cleaned } : u))
+    );
+
+    await updateDoc(doc(db, `tenants/${tenantId}/products`, product.productId), {
+      packUnits: nextPackUnits,
+      updatedAt: serverTimestamp(),
+    });
+    return { ...product, packUnits: nextPackUnits };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
+  }
+}
+
 export async function bulkImportProducts(
   tenantId: string,
   user: User,

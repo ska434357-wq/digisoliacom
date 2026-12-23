@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Link2,
   PackagePlus,
   Plus,
   RotateCcw,
@@ -46,18 +47,21 @@ import {
 } from '../services/digisoliaService';
 import { playScanBeep, unlockPosAudio } from '../lib/posAudio';
 import { BarcodeScanOutcome, BarcodeScannerModal } from './BarcodeScannerModal';
+import { LinkBarcodeModal } from './LinkBarcodeModal';
 
 interface QuincaillerieStockModuleProps {
   tenant: Tenant;
   user: User;
   role: TenantRole;
   isSuspended: boolean;
+  canManageProducts?: boolean;
   products: Product[];
   warehouses: Warehouse[];
   suppliers: Supplier[];
   movements: StockMovement[];
   receptions: StockReception[];
   onQuickAdjust: (product: Product) => void;
+  onCreateProductFromCode?: (code: string) => void;
   onNotice: (msg: string) => void;
 }
 
@@ -70,15 +74,21 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
   user,
   role,
   isSuspended,
+  canManageProducts,
   products,
   warehouses,
   suppliers,
   movements,
   receptions,
   onQuickAdjust,
+  onCreateProductFromCode,
   onNotice,
 }) => {
   const canMutate = role !== 'accountant' && !isSuspended;
+  const allowBarcodeManage =
+    canManageProducts !== undefined
+      ? canManageProducts && !isSuspended
+      : (role === 'admin' || role === 'manager' || role === 'stock_manager') && !isSuspended;
   const [subTab, setSubTab] = useState<StockSubTab>('levels');
 
   // Niveaux & Dépôts state
@@ -96,6 +106,7 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
   const [recLines, setRecLines] = useState<ReceptionLineDraft[]>([]);
   const [recBusy, setRecBusy] = useState(false);
   const [showRecScanner, setShowRecScanner] = useState(false);
+  const [linkingBarcode, setLinkingBarcode] = useState<string | null>(null);
   const recLinesRef = React.useRef(recLines);
   recLinesRef.current = recLines;
 
@@ -166,22 +177,33 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
     return list.slice(0, 8);
   }, [products, recSearch]);
 
-  const addProductToReception = (product: Product) => {
+  const addProductToReception = (product: Product, forcedUnitId?: string) => {
     const purchaseUnits = getProductUnitOptions(product, 'purchase');
+    const forcedUnit = forcedUnitId
+      ? purchaseUnits.find((u) => u.unitId === forcedUnitId)
+      : undefined;
     const preferredUnit =
-      purchaseUnits.length > 1 ? purchaseUnits[purchaseUnits.length - 1] : purchaseUnits[0];
+      forcedUnit ||
+      (purchaseUnits.length > 1 ? purchaseUnits[purchaseUnits.length - 1] : purchaseUnits[0]);
     setRecLines((prev) => {
-      if (prev.some((l) => l.product.productId === product.productId)) return prev;
-      return [
-        ...prev,
-        {
-          product,
-          purchaseUnitName: preferredUnit.unitName,
-          conversionFactor: preferredUnit.factor,
-          inputQuantity: 1,
-          purchaseUnitCostXof: Math.round(product.purchasePriceXof * preferredUnit.factor),
-        },
-      ];
+      const next = prev.some(
+        (l) =>
+          l.product.productId === product.productId &&
+          l.purchaseUnitName === preferredUnit.unitName
+      )
+        ? prev
+        : [
+            ...prev,
+            {
+              product,
+              purchaseUnitName: preferredUnit.unitName,
+              conversionFactor: preferredUnit.factor,
+              inputQuantity: 1,
+              purchaseUnitCostXof: Math.round(product.purchasePriceXof * preferredUnit.factor),
+            },
+          ];
+      recLinesRef.current = next;
+      return next;
     });
     setRecSearch('');
   };
@@ -753,6 +775,41 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
                     ))}
                   </div>
                 )}
+                {recSearch.trim() && recSearchResults.length === 0 && allowBarcodeManage && (
+                  <div className="mt-1 px-3.5 py-2.5 border border-amber-200 bg-amber-50 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+                    <span className="truncate">
+                      Aucun article trouvé pour « <strong className="font-mono">{recSearch.trim()}</strong> ».
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onCreateProductFromCode && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const code = recSearch.trim();
+                            setRecSearch('');
+                            onCreateProductFromCode(code);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-700 text-white text-[11px] font-semibold hover:bg-teal-800 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          Créer
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const code = recSearch.trim();
+                          setRecSearch('');
+                          setLinkingBarcode(code);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white text-slate-900 border border-amber-300 text-[11px] font-semibold hover:bg-amber-100 cursor-pointer"
+                      >
+                        <Link2 className="w-3 h-3" />
+                        Lier à un article
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {recLines.length > 0 && (
@@ -1310,12 +1367,53 @@ export const QuincaillerieStockModule: React.FC<QuincaillerieStockModuleProps> =
           proceedLabel="Voir le bon"
           proceedDisabled={recLines.length === 0}
           onScanCode={handleReceptionScan}
+          onCreateProductFromCode={
+            allowBarcodeManage && onCreateProductFromCode
+              ? (code) => {
+                  setShowRecScanner(false);
+                  onCreateProductFromCode(code);
+                }
+              : undefined
+          }
+          onLinkCodeToProduct={
+            allowBarcodeManage
+              ? (code) => {
+                  setShowRecScanner(false);
+                  setLinkingBarcode(code);
+                }
+              : undefined
+          }
           onProceedToCheckout={() => setShowRecScanner(false)}
           onSearchFallback={(code) => {
             setShowRecScanner(false);
             setRecSearch(code);
           }}
           onClose={() => setShowRecScanner(false)}
+        />
+      )}
+
+      {/* Modal liaison code-barres inconnu -> article existant */}
+      {linkingBarcode && (
+        <LinkBarcodeModal
+          tenantId={tenant.tenantId}
+          barcode={linkingBarcode}
+          products={products}
+          onCreateNew={
+            onCreateProductFromCode
+              ? (code) => {
+                  setLinkingBarcode(null);
+                  onCreateProductFromCode(code);
+                }
+              : undefined
+          }
+          onLinked={(updated, code, targetUnitId) => {
+            setLinkingBarcode(null);
+            addProductToReception(updated, targetUnitId);
+            onNotice(
+              `Code « ${code} » lié à « ${updated.name} » et ajouté au bon de réception.`
+            );
+          }}
+          onClose={() => setLinkingBarcode(null)}
         />
       )}
     </div>

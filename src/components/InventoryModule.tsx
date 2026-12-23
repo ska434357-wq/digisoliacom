@@ -8,6 +8,7 @@ import {
   ClipboardCheck,
   Download,
   Eye,
+  Link2,
   Minus,
   Plus,
   RotateCcw,
@@ -33,15 +34,18 @@ import {
 import { commitInventorySession } from '../services/digisoliaService';
 import { playScanBeep, unlockPosAudio } from '../lib/posAudio';
 import { BarcodeScanOutcome, BarcodeScannerModal } from './BarcodeScannerModal';
+import { LinkBarcodeModal } from './LinkBarcodeModal';
 
 interface InventoryModuleProps {
   tenant: Tenant;
   user: User;
   role: TenantRole;
   isSuspended: boolean;
+  canManageProducts?: boolean;
   products: Product[];
   warehouses?: Warehouse[];
   sessions: InventorySession[];
+  onCreateProductFromCode?: (code: string) => void;
   onNotice: (msg: string) => void;
 }
 
@@ -50,12 +54,18 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
   user,
   role,
   isSuspended,
+  canManageProducts,
   products,
   warehouses = [],
   sessions,
+  onCreateProductFromCode,
   onNotice,
 }) => {
   const canReconcile = role !== 'accountant' && !isSuspended;
+  const allowBarcodeManage =
+    canManageProducts !== undefined
+      ? canManageProducts && !isSuspended
+      : (role === 'admin' || role === 'manager' || role === 'stock_manager') && !isSuspended;
   const PAGE_SIZE = 50;
 
   const [search, setSearch] = useState('');
@@ -74,6 +84,7 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [selectedSession, setSelectedSession] = useState<InventorySession | null>(null);
   const [showScanner, setShowScanner] = useState(false);
+  const [linkingBarcode, setLinkingBarcode] = useState<string | null>(null);
   const countedMapRef = React.useRef(countedMap);
   countedMapRef.current = countedMap;
 
@@ -519,6 +530,42 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
           </div>
         )}
 
+        {search.trim() && filteredRows.length === 0 && allowBarcodeManage && (
+          <div className="px-4 sm:px-5 py-2.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+            <span className="truncate">
+              Aucun article trouvé pour « <strong className="font-mono">{search.trim()}</strong> ».
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onCreateProductFromCode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const code = search.trim();
+                    setSearch('');
+                    onCreateProductFromCode(code);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-700 text-white text-[11px] font-semibold hover:bg-teal-800 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  Créer
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const code = search.trim();
+                  setSearch('');
+                  setLinkingBarcode(code);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white text-slate-900 border border-amber-300 text-[11px] font-semibold hover:bg-amber-100 cursor-pointer"
+              >
+                <Link2 className="w-3 h-3" />
+                Lier à un article
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Mobile physical count cards */}
         <div className="sm:hidden divide-y divide-slate-200">
           {pagedRows.map(({ product, theoreticalQty, realQty, varianceQty, varianceValueXof, isModified }) => (
@@ -957,6 +1004,22 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
           proceedDisabled={false}
           submitButtonLabel="Compter"
           onScanCode={handleInventoryScan}
+          onCreateProductFromCode={
+            allowBarcodeManage && onCreateProductFromCode
+              ? (code) => {
+                  setShowScanner(false);
+                  onCreateProductFromCode(code);
+                }
+              : undefined
+          }
+          onLinkCodeToProduct={
+            allowBarcodeManage
+              ? (code) => {
+                  setShowScanner(false);
+                  setLinkingBarcode(code);
+                }
+              : undefined
+          }
           onProceedToCheckout={() => setShowScanner(false)}
           onSearchFallback={(code) => {
             setShowScanner(false);
@@ -964,6 +1027,57 @@ export const InventoryModule: React.FC<InventoryModuleProps> = ({
             setPage(1);
           }}
           onClose={() => setShowScanner(false)}
+        />
+      )}
+
+      {/* Modal liaison code-barres inconnu -> article existant */}
+      {linkingBarcode && (
+        <LinkBarcodeModal
+          tenantId={tenant.tenantId}
+          barcode={linkingBarcode}
+          products={products}
+          onCreateNew={
+            onCreateProductFromCode
+              ? (code) => {
+                  setLinkingBarcode(null);
+                  onCreateProductFromCode(code);
+                }
+              : undefined
+          }
+          onLinked={(updated, code, targetUnitId) => {
+            setLinkingBarcode(null);
+            const packUnit = targetUnitId
+              ? (updated.packUnits || []).find((u) => u.unitId === targetUnitId)
+              : undefined;
+            const incBase = packUnit && packUnit.factor > 0 ? packUnit.factor : 1;
+            const prevVal =
+              typeof countedMapRef.current[updated.productId] === 'number'
+                ? countedMapRef.current[updated.productId]
+                : 0;
+            const nextRealQty = roundQty(
+              prevVal + incBase,
+              Boolean(updated.allowDecimal)
+            );
+            countedMapRef.current = {
+              ...countedMapRef.current,
+              [updated.productId]: nextRealQty,
+            };
+            setCountedMap((prev) => {
+              const cur =
+                typeof prev[updated.productId] === 'number' ? prev[updated.productId] : 0;
+              return {
+                ...prev,
+                [updated.productId]: roundQty(
+                  cur + incBase,
+                  Boolean(updated.allowDecimal)
+                ),
+              };
+            });
+            onNotice(
+              `Code « ${code} » lié à « ${updated.name} » (+${packUnit?.unitName || updated.unit} compté).`
+            );
+          }}
+          onClose={() => setLinkingBarcode(null)}
         />
       )}
     </div>
